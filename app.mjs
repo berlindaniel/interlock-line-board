@@ -231,18 +231,25 @@ function draw(token, board, offlineAt) {
   root.append(el('h1', '', 'Line board'));
   if (offlineAt) root.append(el('p', 'error', `Offline. This list is from ${when(offlineAt)}.`));
   const top = board.alerts.length + board.needsDan.length;
-  root.append(el('h2', '', `Needs you · ${top}`));
-  for (const a of board.alerts) root.append(alertRow(a));
-  for (const c of board.needsDan) root.append(needsRow(token, c));
-  if (!top) root.append(el('p', 'muted', 'Nothing needs you.'));
+  // Two columns on a wide screen (board.css): Needs you is the main one, alerts first in it.
+  const cols = el('div', 'cols');
+  const needs = el('div', 'needs');
+  needs.append(el('h2', '', `Needs you · ${top}`));
+  for (const a of board.alerts) needs.append(alertRow(a));
+  for (const c of board.needsDan) needs.append(needsRow(token, c));
+  if (!top) needs.append(el('p', 'muted', 'Nothing needs you.'));
+  cols.append(needs);
+  const side = el('div', 'side');
   if (board.inFlight.length) {
-    root.append(el('h2', '', `In flight · ${board.inFlight.length}`));
-    for (const c of board.inFlight) root.append(flightRow(c));
+    side.append(el('h2', '', `In flight · ${board.inFlight.length}`));
+    for (const c of board.inFlight) side.append(flightRow(c));
   }
   if (board.parked.length) {
-    root.append(el('h2', '', `Parked · ${board.parked.length}`));
-    for (const c of board.parked) root.append(flightRow(c));
+    side.append(el('h2', '', `Parked · ${board.parked.length}`));
+    for (const c of board.parked) side.append(flightRow(c));
   }
+  if (side.children.length) cols.append(side);
+  root.append(cols);
   const foot = el('footer');
   const hosts = board.hosts.map((h) => `${h.host} ${h.silent ? 'silent' : 'awake'}`).join(' · ');
   foot.append(el('p', '', `The line: ${hosts || 'no heartbeat'} · switch ${board.control.switch}`));

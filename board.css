@@ -93,4 +93,20 @@ button.quiet {
   text-decoration: underline;
 }
 .error { color: var(--danger); margin: 8px 0 0; }
+button:focus-visible,
+textarea:focus-visible,
+input:focus-visible,
+a:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.cols { display: block; }
+.needs, .side { min-width: 0; }
+/* The one breakpoint: below it the page is one column, as on a phone. */
+@media (min-width: 900px) {
+  main { max-width: 1280px; padding: 24px 32px 48px; }
+  .cols { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 48px; align-items: start; }
+  .needs:only-child { grid-column: 1 / -1; }
+  .side h2:first-child { margin-top: 28px; }
+}
 footer { margin-top: 32px; font-size: 0.85rem; color: var(--muted); }

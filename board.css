@@ -1,0 +1,96 @@
+:root {
+  --bg: #fafaf7;
+  --fg: #1c1d1a;
+  --muted: #666a62;
+  --line: #deded8;
+  --accent: #1f6f43;
+  --accent-fg: #ffffff;
+  --danger: #b3261e;
+  --raise: #f1f1ec;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121311;
+    --fg: #ececE6;
+    --muted: #9a9e94;
+    --line: #2c2e29;
+    --accent: #5cc58a;
+    --accent-fg: #0b1a11;
+    --danger: #ff8a80;
+    --raise: #1b1c19;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 16px/1.4 system-ui, -apple-system, sans-serif;
+}
+main { max-width: 640px; margin: 0 auto; padding: 16px 16px 48px; }
+h1 { font-size: 1.25rem; margin: 0 0 16px; }
+h2 {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 28px 0 8px;
+}
+.muted { color: var(--muted); }
+.row { padding: 12px 0; border-top: 1px solid var(--line); }
+.head { display: block; }
+.title { font-weight: 600; overflow-wrap: anywhere; }
+.kind { display: block; color: var(--muted); font-size: 0.8rem; overflow-wrap: anywhere; }
+.link { display: inline-block; min-height: 44px; padding-top: 10px; color: var(--accent); }
+.actions { display: flex; gap: 24px; flex-wrap: wrap; }
+.sub { color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; }
+.alert { border-left: 3px solid var(--danger); padding-left: 12px; }
+.alert .kind { color: var(--danger); }
+.choice {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  min-height: 44px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--raise);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.choice.pick { border-color: var(--accent); }
+textarea, input[type="password"] {
+  display: block;
+  width: 100%;
+  margin: 8px 0 0;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+textarea { min-height: 88px; resize: vertical; }
+button.go {
+  margin-top: 8px;
+  min-height: 44px;
+  padding: 0 18px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent-fg);
+  background: var(--accent);
+  border: 0;
+  border-radius: 10px;
+}
+button.quiet {
+  min-height: 44px;
+  padding: 0;
+  font: inherit;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+}
+.error { color: var(--danger); margin: 8px 0 0; }
+footer { margin-top: 32px; font-size: 0.85rem; color: var(--muted); }

@@ -310,7 +310,14 @@ export function parseBoard(raw, now) {
     const pr = resolvePr(card.number, st, pulls);
     const summary = golferLine(i.body);
     const phase = st?.phase || defaultPhase(section, labels);
-    const statusText = st?.status || st?.detail || st?.ask || summary;
+    const rawStatus =
+      section === 'attention'
+        ? st?.status || st?.detail || st?.ask || 'Stuck — open the GitHub issue for details.'
+        : st?.status || st?.detail || st?.ask || summary;
+    const statusText =
+      section === 'attention'
+        ? rawStatus.replace(/^(?:(?:stuck|blocked)\s*:\s*)+/i, '').trim()
+        : rawStatus;
     const updatedAt = freshestMs(
       st?.updatedAt ?? st?.commentUpdatedAt,
       pr?.updatedAt,

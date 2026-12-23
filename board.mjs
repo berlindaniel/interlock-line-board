@@ -395,6 +395,14 @@ export function readPulse(issue) {
   };
 }
 
+/** The developer guide's text, as the line last wrote it (scripts/line/guide.mts). */
+function readGuide(issue) {
+  const body = nodes(issue?.comments)
+    .filter((c) => isLine(c.author) && String(c.body ?? '').startsWith('<!-- line:guide -->'))
+    .pop()?.body;
+  return body ? body.replace(/\r/g, '').split('\n').slice(1).join('\n').trim() : '';
+}
+
 /** The same from the answer to PULSE_QUERY. */
 export const parsePulse = (raw) =>
   readPulse(
@@ -684,6 +692,7 @@ export function parseBoard(raw, now) {
         : null,
     truncated,
     alerts: control.alerts,
+    guide: readGuide(controlIssue),
     pulse: readPulse(controlIssue),
     control: { number: control.number, switch: control.switch },
   };

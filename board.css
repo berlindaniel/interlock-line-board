@@ -86,7 +86,7 @@ h2 {
 }
 .topbar {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
@@ -517,7 +517,229 @@ a:focus-visible {
   overflow-wrap: anywhere;
 }
 /* The one breakpoint: below it the page is one column, as on a phone. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+}
+.tab {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--muted);
+  text-decoration: none;
+}
+.tab[aria-current] {
+  color: var(--fg);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 7px;
+}
+.guide-body {
+  container-type: inline-size;
+}
+.contents {
+  columns: 2;
+  column-gap: 16px;
+}
+.contents a {
+  break-inside: avoid;
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--muted);
+  font-size: 0.94rem;
+  text-decoration: none;
+}
+.contents a:hover {
+  color: var(--fg);
+  text-decoration: underline;
+}
+.guide section {
+  scroll-margin-top: 16px;
+}
+.guide section > h2 {
+  margin: 44px 0 12px;
+  color: var(--fg);
+  font-size: 1.25rem;
+  line-height: 1.25;
+}
+.guide p,
+.guide li {
+  max-width: 68ch;
+}
+.guide p {
+  margin: 12px 0;
+}
+.guide ul {
+  margin: 16px 0;
+  padding-left: 20px;
+}
+.guide li + li {
+  margin-top: 8px;
+}
+.guide a {
+  color: var(--accent);
+  text-underline-offset: 3px;
+}
+.guide .contents a {
+  color: var(--muted);
+}
+.guide code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--pill-bg);
+  font:
+    0.88em ui-monospace,
+    Menlo,
+    monospace;
+  overflow-wrap: anywhere;
+}
+.guide pre {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--pill-bg);
+  white-space: pre-wrap;
+}
+.guide pre code {
+  padding: 0;
+  background: none;
+}
+.guide table {
+  width: 100%;
+  max-width: 48rem;
+  margin: 12px 0 20px;
+  border-collapse: collapse;
+  font-size: 0.94rem;
+}
+.guide th {
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: left;
+}
+.guide th,
+.guide td {
+  padding: 10px 16px 10px 0;
+  border-bottom: 1px solid var(--card-border);
+  vertical-align: top;
+}
+.guide td:first-child {
+  min-width: 6.5rem;
+}
+.topic {
+  max-width: 48rem;
+  border-bottom: 1px solid var(--card-border);
+}
+.topic summary {
+  color: var(--fg);
+  font-size: 1rem;
+}
+.topic[open] {
+  padding-bottom: 8px;
+}
+.flow {
+  --across: 0;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--lanes), minmax(0, 1fr));
+  gap: 26px 14px;
+  margin: 20px 0 28px;
+}
+.boxes {
+  display: contents;
+  list-style: none;
+}
+.flow .lane {
+  grid-column: var(--lane);
+  grid-row: 1;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.85rem;
+  font-weight: 600;
+  text-align: center;
+}
+.flow .box {
+  grid-column: var(--lane);
+  grid-row: calc(var(--step) + 1);
+  align-self: center;
+  margin: 0;
+  padding: 9px 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 10px;
+  background: var(--card-bg);
+  font-size: 0.85rem;
+  line-height: 1.3;
+  text-align: center;
+  text-wrap: balance;
+}
+.ways {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.way {
+  fill: none;
+  stroke: var(--active-fg);
+  stroke-width: 1.5;
+}
+.way.back {
+  stroke: var(--healing-fg);
+  stroke-dasharray: 4 4;
+}
+.way.tip {
+  stroke-dasharray: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.way-label {
+  fill: var(--healing-fg);
+  font-size: 12px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+.way-label.beside {
+  text-anchor: start;
+}
+/* The picture turns on its side by the room it has, not the page's: beside the contents it has less. */
+@container (min-width: 900px) {
+  .flow {
+    --across: 1;
+    grid-template-columns: 4rem repeat(var(--steps), minmax(0, 1fr));
+    gap: 34px 20px;
+  }
+  .flow .lane {
+    grid-column: 1;
+    grid-row: var(--lane);
+    align-self: center;
+    text-align: left;
+  }
+  .flow .box {
+    grid-column: calc(var(--step) + 1);
+    grid-row: var(--lane);
+  }
+}
 @media (min-width: 900px) {
+  .guide {
+    display: grid;
+    grid-template-columns: 11rem minmax(0, 1fr);
+    gap: 48px;
+    align-items: start;
+  }
+  .contents {
+    position: sticky;
+    top: 16px;
+    columns: auto;
+    padding-top: 36px;
+  }
+  .contents a {
+    min-height: 36px;
+  }
   main {
     max-width: 1280px;
     padding: 24px 32px 48px;

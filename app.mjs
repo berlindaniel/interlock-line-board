@@ -19,6 +19,7 @@ import {
   stepName,
   workerName,
 } from './graph.mjs';
+import { parseGuide, routes, slug } from './guide.mjs';
 
 const KEY = 'line-board-token';
 const LAST = 'line-board-last';
@@ -576,7 +577,7 @@ let askAt = Infinity;
 /** While the page is in view: figures every 30 seconds, and GitHub only when the line has news. */
 function beat() {
   clearTimeout(timer);
-  if (document.visibilityState === 'hidden' || !shown) return;
+  if (document.visibilityState === 'hidden' || !shown || onGuide()) return;
   if (Date.now() - shown.at > FULL_MS) return load(true);
   if (Date.now() >= askAt) return ask();
   if (graph && !inFlight(shown.board).length) return draw(shown.board, shown.at, shown.offlineAt);
@@ -610,6 +611,181 @@ async function ask() {
 }
 
 document.addEventListener('visibilitychange', beat);
+
+const address = () => globalThis.location?.hash ?? '';
+/** The Guide tab and every heading in it: `#guide`, `#guide-limits`. The rest is the board. */
+const onGuide = () => /^#guide(-|$)/.test(address());
+
+function tabs() {
+  const nav = el('nav', 'tabs');
+  nav.setAttribute('aria-label', 'Pages');
+  for (const [href, label, here] of [
+    ['#board', 'Board', !onGuide()],
+    ['#guide', 'Guide', onGuide()],
+  ]) {
+    const a = el('a', 'tab', label);
+    a.setAttribute('href', href);
+    if (here) a.setAttribute('aria-current', 'page');
+    nav.append(a);
+  }
+  return nav;
+}
+
+/** Brings the heading the address names into view, open if it is one that folds. */
+function settle() {
+  const at = document.getElementById(address().slice(1));
+  if (at?.tagName === 'DETAILS') at.setAttribute('open', '');
+  if (at) at.scrollIntoView?.();
+  else globalThis.scrollTo?.(0, 0);
+}
+
+let wasGuide = onGuide();
+globalThis.addEventListener?.('hashchange', () => {
+  const turned = wasGuide !== onGuide();
+  wasGuide = onGuide();
+  if (turned && shown) {
+    draw(shown.board, shown.at, shown.offlineAt);
+    beat();
+  }
+  if (turned || wasGuide) settle();
+});
+
+function put(parent, some) {
+  for (const r of some) {
+    if (r.kind === 'link') parent.append(externalLink(r.href, r.text, undefined, ''));
+    else if (r.kind === 'strong') parent.append(put(el('strong'), r.runs));
+    else parent.append(r.kind === 'code' ? el('code', '', r.text) : textNode(r.text));
+  }
+  return parent;
+}
+
+function tableOf({ head, rows }) {
+  const table = el('table');
+  const row = (tag, some) => {
+    const tr = el('tr');
+    for (const c of some) tr.append(put(el(tag), c));
+    return tr;
+  };
+  const thead = el('thead');
+  thead.append(row('th', head));
+  const body = el('tbody');
+  for (const r of rows) body.append(row('td', r));
+  table.append(thead, body);
+  return table;
+}
+
+let flowWatch;
+
+/** The line's picture: boxes in lanes, and the arrows drawn from where the boxes land. */
+function flowOf(flow) {
+  const box = el('div', 'flow');
+  box.style.setProperty('--steps', String(flow.steps));
+  box.style.setProperty('--lanes', String(flow.lanes.length));
+  flow.lanes.forEach((name, i) => {
+    const lane = el('p', 'lane', name);
+    lane.style.setProperty('--lane', String(i + 1));
+    box.append(lane);
+  });
+  const svg = shape('svg', 'ways', { 'aria-hidden': 'true' });
+  const list = el('ol', 'boxes');
+  const at = new Map();
+  for (const n of flow.nodes) {
+    const li = el('li', 'box', n.label);
+    li.style.setProperty('--lane', String(n.lane + 1));
+    li.style.setProperty('--step', String(n.step + 1));
+    at.set(n.id, li);
+    list.append(li);
+  }
+  box.append(svg, list);
+  flowWatch?.disconnect();
+  flowWatch = new ResizeObserver(() => {
+    const all = box.getBoundingClientRect();
+    if (!all.width) return;
+    const boxes = new Map();
+    for (const [id, li] of at) {
+      const r = li.getBoundingClientRect();
+      boxes.set(id, { x: r.left - all.left, y: r.top - all.top, w: r.width, h: r.height });
+    }
+    // The style sheet turns the picture on its side where the page is wide.
+    const across = getComputedStyle(box).getPropertyValue('--across').trim() === '1';
+    svg.setAttribute('viewBox', `0 0 ${all.width} ${all.height}`);
+    const parts = [];
+    for (const way of routes(flow, boxes, across)) {
+      const cls = way.back ? 'way back' : 'way';
+      parts.push(shape('path', cls, { d: way.d }));
+      const [ex, ey, turn] = way.tip;
+      parts.push(
+        shape('path', `${cls} tip`, {
+          d: 'M-6 -4L0 0L-6 4',
+          transform: `translate(${ex} ${ey}) rotate(${turn})`,
+        }),
+      );
+      if (way.label) {
+        const [x, y] = way.at;
+        parts.push(
+          across
+            ? shape('text', 'way-label', { x, y: y - 7 }, way.label)
+            : shape('text', 'way-label beside', { x: x + 8, y: y + 4 }, way.label),
+        );
+      }
+    }
+    svg.replaceChildren(...parts);
+  });
+  flowWatch.observe(box);
+  return box;
+}
+
+function blockOf(b) {
+  if (b.kind === 'flow') return flowOf(b.flow);
+  if (b.kind === 'table') return tableOf(b);
+  if (b.kind === 'list') {
+    const ul = el('ul');
+    for (const i of b.items) ul.append(put(el('li'), i));
+    return ul;
+  }
+  if (b.kind === 'code') {
+    const pre = el('pre');
+    pre.append(el('code', '', b.text));
+    return pre;
+  }
+  if (b.kind === 'topic') {
+    const d = el('details', 'topic');
+    const id = `guide-${slug(b.title)}`;
+    d.setAttribute('id', id);
+    d.setAttribute('data-key', id);
+    d.append(el('summary', '', b.title), ...b.blocks.map(blockOf));
+    return d;
+  }
+  return put(el('p'), b.runs);
+}
+
+function guideSection(text) {
+  const { sections } = parseGuide(text);
+  if (!sections.length) return el('p', 'muted empty', 'The line has not published its guide yet.');
+  const page = el('div', 'guide');
+  const contents = el('nav', 'contents');
+  contents.setAttribute('aria-label', 'In this guide');
+  const body = el('div', 'guide-body');
+  for (const s of sections) {
+    const a = el('a', '', s.title);
+    a.setAttribute('href', `#guide-${s.id}`);
+    contents.append(a);
+    const section = el('section');
+    section.setAttribute('id', `guide-${s.id}`);
+    section.append(el('h2', '', s.title), ...s.blocks.map(blockOf));
+    body.append(section);
+  }
+  page.append(contents, body);
+  return page;
+}
+
+function footer(loadedAt, offlineAt) {
+  const foot = el('footer');
+  const stamp = offlineAt ?? loadedAt;
+  foot.append(el('p', 'foot-meta', stamp ? `Updated ${when(stamp)}` : ''));
+  foot.append(actions(signOut()));
+  return foot;
+}
 
 function appendSection(parent, heading, cards) {
   if (!cards.length) return;
@@ -669,6 +845,15 @@ function draw(board, loadedAt, offlineAt) {
   const focused = root.contains(document.activeElement)
     ? document.activeElement.getAttribute('href')
     : null;
+  const restore = () => {
+    for (const d of root.querySelectorAll('details')) {
+      if (opened.has(d.getAttribute('data-key'))) d.setAttribute('open', '');
+    }
+    if (focused) {
+      const again = [...root.querySelectorAll('a')].find((a) => a.getAttribute('href') === focused);
+      again?.focus();
+    }
+  };
   graph?.end();
   graph = undefined;
   if (shown?.board !== board) askAt = Date.now() + nextAskMs(board.pulse, Date.now());
@@ -689,6 +874,7 @@ function draw(board, loadedAt, offlineAt) {
   }
   if (board.truncated) titleGroup.append(pill('List truncated', 'healing'));
 
+  titleGroup.append(tabs());
   const controls = el('div', 'controls');
   const refresh = el('button', 'quiet', offlineAt ? 'Try again' : 'Refresh');
   refresh.type = 'button';
@@ -702,6 +888,13 @@ function draw(board, loadedAt, offlineAt) {
 
   if (offlineAt) {
     root.append(el('p', 'error', `Offline. This list is from ${when(offlineAt)}.`));
+  }
+
+  if (onGuide()) {
+    root.append(guideSection(board.guide), footer(loadedAt, offlineAt));
+    restore();
+    clearTimeout(timer);
+    return;
   }
 
   if (board.alerts.length) {
@@ -739,19 +932,9 @@ function draw(board, loadedAt, offlineAt) {
 
   if (board.merged.length) root.append(mergedStrip(board.merged));
 
-  const foot = el('footer');
-  const stamp = offlineAt ?? loadedAt;
-  foot.append(el('p', 'foot-meta', stamp ? `Updated ${when(stamp)}` : ''));
-  foot.append(actions(signOut()));
-  root.append(foot);
+  root.append(footer(loadedAt, offlineAt));
 
-  for (const d of root.querySelectorAll('details')) {
-    if (opened.has(d.getAttribute('data-key'))) d.setAttribute('open', '');
-  }
-  if (focused) {
-    const again = [...root.querySelectorAll('a')].find((a) => a.getAttribute('href') === focused);
-    again?.focus();
-  }
+  restore();
   graph?.pass();
   clearTimeout(timer);
   timer = setTimeout(beat, BEAT_MS);
@@ -817,4 +1000,6 @@ async function load(quiet) {
   }
 }
 
-load();
+load().then(() => {
+  if (onGuide()) settle();
+});

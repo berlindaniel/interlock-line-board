@@ -4,6 +4,7 @@
   --card-border: #e3e3dc;
   --card-shadow: 0 1px 2px rgba(24, 26, 22, 0.04), 0 6px 18px rgba(24, 26, 22, 0.05);
   --radius: 14px;
+  --field-border: #85897f;
   --fg: #1b1d19;
   --muted: #5c6158;
   --accent: #1d6b42;
@@ -29,6 +30,7 @@
     --bg: #101210;
     --card-bg: #191b18;
     --card-border: #2a2d27;
+    --field-border: #6d7267;
     --card-shadow: 0 2px 6px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
     --fg: #eeeee8;
     --muted: #9da297;
@@ -300,6 +302,49 @@ input[type='password'] {
   border: 1px solid var(--card-border);
   border-radius: 10px;
 }
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 84px;
+  max-height: 50vh;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--field-border);
+  border-radius: 10px;
+  resize: vertical;
+  field-sizing: content;
+}
+textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+.answer {
+  margin-top: 12px;
+}
+.question {
+  margin-top: 8px;
+}
+.question h3 {
+  color: var(--fg);
+  font-size: 0.94rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.question p {
+  margin: 6px 0 0;
+}
+.answer p {
+  margin: 4px 0 0;
+}
+.error a {
+  color: inherit;
+}
+button.go:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
 button.go {
   margin-top: 10px;
   min-height: 44px;
@@ -336,6 +381,7 @@ button.quiet {
 h1:focus-visible,
 button:focus-visible,
 input:focus-visible,
+textarea:focus-visible,
 summary:focus-visible,
 a:focus-visible {
   outline: 3px solid var(--accent);
@@ -587,6 +633,8 @@ a:focus-visible {
 .guide .contents a {
   color: var(--muted);
 }
+.prose code,
+.question h3 code,
 .guide code {
   padding: 1px 5px;
   border-radius: 5px;

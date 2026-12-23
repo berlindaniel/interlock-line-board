@@ -1,4 +1,4 @@
-// The view-only board page. It draws with createElement and textContent only, so nothing from an issue or PR is markup.
+// The board page. Its one write is an answer to a stuck card. It draws with createElement and textContent only, so nothing from an issue or PR is markup.
 import {
   PULSE_QUERY,
   STALE_MINUTES,
@@ -6,6 +6,7 @@ import {
   parsePulse,
   queryProblem,
   queryRequest,
+  replyRequest,
   tokenKindProblem,
   tokenProblem,
 } from './board.mjs';
@@ -19,10 +20,11 @@ import {
   stepName,
   workerName,
 } from './graph.mjs';
-import { parseGuide, routes, slug } from './guide.mjs';
+import { parseGuide, routes, runs, slug } from './guide.mjs';
 
 const KEY = 'line-board-token';
 const LAST = 'line-board-last';
+const DRAFTS = 'line-board-drafts';
 const root = document.getElementById('root');
 
 function read() {
@@ -77,7 +79,12 @@ async function call(token, req) {
     keep('');
     throw new Error('GitHub no longer accepts this token. Sign in again.');
   }
-  if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
+  if (!res.ok) {
+    const why = res.status === 403 ? await res.json().catch(() => null) : null;
+    throw Object.assign(new Error(`GitHub answered ${res.status}.`), {
+      refused: /not accessible/i.test(why?.message ?? ''),
+    });
+  }
   return res;
 }
 
@@ -244,6 +251,151 @@ function stuckDetails(sections, key) {
   return box;
 }
 
+function questionOf(sections) {
+  const box = el('div', 'question');
+  for (const s of sections) {
+    if (s.heading) box.append(put(el('h3'), runs(s.heading)));
+    if (s.text) box.append(put(el('p', 'status prose'), runs(s.text)));
+  }
+  return box;
+}
+
+// ---- answering a stuck card ----
+
+/** How long an answer may wait before the box comes back: the line looks every 2 minutes. */
+const REPLY_WAIT_MS = 10 * 60_000;
+const LOOK_AGAIN_MS = 150_000;
+const SETTINGS_PAGE = 'https://github.com/settings/personal-access-tokens';
+
+/** What he has typed, by issue. Kept on the device so a redraw, a reload or a new sign-in loses none. */
+const drafts = new Map();
+try {
+  for (const [n, text] of Object.entries(JSON.parse(localStorage.getItem(DRAFTS) || '{}'))) {
+    drafts.set(Number(n), { text: String(text) });
+  }
+} catch {
+  /* nothing kept */
+}
+const boxes = new Map();
+
+function saveDrafts() {
+  try {
+    const kept = [...drafts].filter(([, d]) => d.text.trim()).map(([n, d]) => [n, d.text]);
+    if (kept.length) localStorage.setItem(DRAFTS, JSON.stringify(Object.fromEntries(kept)));
+    else localStorage.removeItem(DRAFTS);
+  } catch {
+    /* private window: the draft lasts until the page closes */
+  }
+}
+
+/** A redraw would close a phone's keyboard, so the page does not redraw itself under his typing. */
+const typing = () => [...boxes.values()].some((b) => b.input === document.activeElement);
+
+const replyWaits = (reply) => Boolean(reply) && Date.now() - reply.at < REPLY_WAIT_MS;
+
+function answerBox(card) {
+  const n = card.number;
+  if (!drafts.has(n)) drafts.set(n, { text: '' });
+  const draft = drafts.get(n);
+  const box = el('div', 'answer');
+
+  const input = el('textarea');
+  input.value = draft.text;
+  input.setAttribute('rows', '3');
+  input.setAttribute('aria-label', `Answer #${n}`);
+  input.setAttribute('placeholder', 'Your answer');
+  const go = el('button', 'go', 'Send');
+  go.type = 'button';
+  const err = el('p', 'error');
+  err.setAttribute('role', 'alert');
+
+  const sent = (row) => {
+    const h = el(
+      'h3',
+      '',
+      `Your answer · ${ageText(Math.floor((Date.now() - row.reply.at) / 60_000))}`,
+    );
+    h.setAttribute('tabindex', '-1');
+    box.replaceChildren(h, el('p', 'status prose', row.reply.text));
+    return h;
+  };
+  const sync = () => {
+    input.readOnly = Boolean(draft.sending);
+    go.disabled = Boolean(draft.sending) || !draft.text.trim();
+    go.textContent = draft.sending ? 'Sending' : 'Send';
+    err.replaceChildren(textNode(draft.error ?? ''));
+    if (draft.refused) {
+      err.append(
+        textNode(' '),
+        externalLink(SETTINGS_PAGE, 'Open tokens', 'Open tokens on GitHub', ''),
+      );
+    }
+  };
+  input.addEventListener('input', () => {
+    draft.text = input.value;
+    saveDrafts();
+    sync();
+  });
+  input.addEventListener('keydown', (ev) => {
+    if (ev?.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      send(card);
+    }
+  });
+  go.addEventListener('click', () => send(card));
+
+  if (card.reply) sent(card);
+  if (!replyWaits(card.reply)) box.append(input, go, err);
+  sync();
+  boxes.set(n, { input, sync, sent });
+  return box;
+}
+
+async function send(card) {
+  const n = card.number;
+  const draft = drafts.get(n);
+  if (!draft?.text.trim() || draft.sending) return;
+  Object.assign(draft, { sending: true, error: '', refused: false });
+  boxes.get(n)?.sync();
+  try {
+    // The page can be half an hour old, and an answer to a card that moved on would go unread.
+    const res = await call(read(), queryRequest());
+    const now = Date.now();
+    const board = parseBoard(await readJson(res), now);
+    const live = board.attention.find((r) => r.number === n);
+    if (!live?.asks) throw new Error('This card is no longer stuck. Nothing was sent.');
+    // The line takes only the latest answer, so one from another device is not posted over.
+    const answered = replyWaits(live.reply) && live.reply.at !== card.reply?.at;
+    if (answered || live.asks !== card.asks) {
+      const error = answered ? '' : 'The question changed. Nothing was sent.';
+      Object.assign(draft, { sending: false, error });
+      remember(board, now);
+      draw(board, now);
+      boxes.get(n)?.input.focus();
+      return;
+    }
+    const text = draft.text.trim();
+    await call(read(), replyRequest(n, text));
+    drafts.delete(n);
+    saveDrafts();
+    const row = shown?.board.attention.find((r) => r.number === n);
+    if (!row) return;
+    row.reply = { text, at: Date.now() };
+    remember(shown.board, shown.at);
+    fullAt = Date.now() + LOOK_AGAIN_MS;
+    const at = boxes.get(n)?.sent(row);
+    if (!typing()) at?.focus();
+  } catch (e) {
+    draft.sending = false;
+    if (!read()) return signIn(e.message);
+    draft.refused = Boolean(e.refused);
+    draft.error = e.refused
+      ? 'This token can only read. Set its Issues permission to Read and write.'
+      : e.message;
+    boxes.get(n)?.sync();
+  }
+}
+
 function workCard(card) {
   const cls = card.section === 'attention' ? 'card card-attention' : 'card';
   const elCard = el('article', cls);
@@ -270,7 +422,9 @@ function workCard(card) {
   if (card.status) {
     elCard.append(el('p', 'status', card.status));
   }
+  if (card.question?.length) elCard.append(questionOf(card.question));
   if (card.details?.length) elCard.append(stuckDetails(card.details, `why-${card.number}`));
+  if (card.asks) elCard.append(answerBox(card));
 
   const links = el('div', 'links');
   if (card.url) {
@@ -573,14 +727,17 @@ const BEAT_MS = 30_000;
 const FULL_MS = 30 * 60_000;
 let timer;
 let askAt = Infinity;
+/** When to read the whole board again because an answer should have been taken up by then. */
+let fullAt = Infinity;
 
 /** While the page is in view: figures every 30 seconds, and GitHub only when the line has news. */
 function beat() {
   clearTimeout(timer);
   if (document.visibilityState === 'hidden' || !shown || onGuide()) return;
-  if (Date.now() - shown.at > FULL_MS) return load(true);
+  if (Date.now() - shown.at > FULL_MS || Date.now() >= fullAt) return load(true);
   if (Date.now() >= askAt) return ask();
-  if (graph && !inFlight(shown.board).length) return draw(shown.board, shown.at, shown.offlineAt);
+  if (graph && !typing() && !inFlight(shown.board).length)
+    return draw(shown.board, shown.at, shown.offlineAt);
   graph?.pass();
   timer = setTimeout(beat, BEAT_MS);
 }
@@ -826,6 +983,8 @@ function signOut() {
   out.type = 'button';
   out.addEventListener('click', () => {
     keep('');
+    drafts.clear();
+    saveDrafts();
     signIn('');
   });
   return out;
@@ -856,7 +1015,12 @@ function draw(board, loadedAt, offlineAt) {
   };
   graph?.end();
   graph = undefined;
-  if (shown?.board !== board) askAt = Date.now() + nextAskMs(board.pulse, Date.now());
+  if (shown?.board !== board) {
+    askAt = Date.now() + nextAskMs(board.pulse, Date.now());
+    const waits = board.attention.some((r) => replyWaits(r.reply));
+    fullAt = waits ? Date.now() + LOOK_AGAIN_MS : Infinity;
+  }
+  boxes.clear();
   shown = { board, at: loadedAt, offlineAt };
   root.replaceChildren();
 
@@ -974,10 +1138,20 @@ function recall() {
 async function load(quiet) {
   const token = read();
   if (!token) return signIn('');
+  const wait = () => {
+    clearTimeout(timer);
+    timer = setTimeout(beat, BEAT_MS);
+  };
+  if (quiet === true && typing()) return wait();
+  fullAt = Infinity;
   try {
     const res = await call(token, queryRequest());
     const now = Date.now();
     const board = parseBoard(await readJson(res), now);
+    if (quiet === true && typing()) {
+      fullAt = 0;
+      return wait();
+    }
     remember(board, now);
     draw(board, now);
   } catch (e) {

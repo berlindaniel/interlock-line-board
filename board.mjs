@@ -1,4 +1,5 @@
-// Dan's view-only board: what to read from GitHub and how to parse it. No DOM here, so tests run it directly.
+// Dan's board: what to read from GitHub, how to parse it, and the one thing it writes, an answer to a
+// stuck card. No DOM here, so tests run it directly.
 // Every string that comes out of an issue or PR is data. The page draws it as text and nothing else.
 
 export const BOARD = {
@@ -91,7 +92,7 @@ export function queryProblem(raw) {
     (e) => e?.type === 'FORBIDDEN' || /not accessible/i.test(String(e?.message ?? '')),
   );
   return forbidden
-    ? 'This token needs Issues (read-only) and Pull requests (read-only) on this repo.'
+    ? 'This token needs Issues (read and write) and Pull requests (read-only) on this repo.'
     : 'GitHub could not run the query for this token.';
 }
 
@@ -161,6 +162,65 @@ export function detailSections(markdown) {
   }
   flush();
   return out;
+}
+
+const ASKS = /^(?:what to answer|question)\b/i;
+/** The line's own closing words, which tell him to go to GitHub and answer there. */
+const GO_REPLY =
+  /\s*Reply (?:on PR #\d+ or this issue|on this issue) with `@line <your answer>` to resume\.\s*$/;
+
+/** A stuck card's sections as what to answer, and what explains it. */
+export function splitAsk(sections) {
+  const from = sections.findIndex((s) => ASKS.test(s.heading));
+  if (from < 0) return { question: [], why: sections };
+  const next = sections.findIndex((s, i) => i > from && /^why\b/i.test(s.heading));
+  const to = next < 0 ? sections.length : next;
+  const question = sections
+    .slice(from, to)
+    .map(({ heading, text }) => ({
+      heading: ASKS.test(heading) ? '' : heading,
+      text: text.replace(GO_REPLY, ''),
+    }))
+    .filter((s) => s.heading || s.text);
+  return { question, why: [...sections.slice(0, from), ...sections.slice(to)] };
+}
+
+const CODE_OR_QUOTE = /(```|~~~)[\s\S]*?(?:\1|$)|`[^`]*`|^\s*>.*$/gm;
+/** As MENTION_RE in scripts/line/pr-feedback.mts, which is what the line goes by. */
+const MENTION = /(?:^|[\s(])@(?:interlock-line(?:\[bot\])?|line)(?=$|[\s:,;.!?)])/i;
+const OWN_MENTION = /^@(?:interlock-line(?:\[bot\])?|line)(?=$|[\s:,;.!?])[\s:,;]*/i;
+
+/** Dan's answer that the line has not taken up yet: its status is always newer than one it has. */
+function waitingReply(comments, status) {
+  const since = Date.parse(status?.commentUpdatedAt ?? '');
+  const c = comments
+    .filter(
+      (x) =>
+        isDan(x.author) &&
+        !(Date.parse(x.createdAt) <= since) &&
+        MENTION.test(String(x.body ?? '').replace(CODE_OR_QUOTE, ' ')),
+    )
+    .pop();
+  if (!c) return undefined;
+  return { text: c.body.trim().replace(OWN_MENTION, ''), at: Date.parse(c.createdAt) };
+}
+
+/** The board's only write: a comment on the stuck issue, worded so the line takes it as an answer. */
+export function replyRequest(number, text) {
+  if (!issueUrl(number)) throw new Error('No such issue.');
+  let said = String(text).trim().replace(OWN_MENTION, '');
+  if (!said) throw new Error('Nothing to send.');
+  // The line skips quotes, so a line he starts with > is sent as the character.
+  said = said
+    .split(/(```[\s\S]*?(?:```|$))/)
+    .map((part, i) => (i % 2 ? part : part.replace(/^(\s*)>/gm, '$1\\>')))
+    .join('');
+  const block = /^(?:```|~~~|#{1,6}\s|[-*+]\s|\d+[.)]\s|\|)/.test(said);
+  return {
+    url: `${API}/repos/${BOARD.owner}/${BOARD.repo}/issues/${number}/comments`,
+    method: 'POST',
+    body: JSON.stringify({ body: `@line${block ? '\n\n' : ' '}${said}` }),
+  };
 }
 
 const NO_DECISION =
@@ -563,7 +623,7 @@ function freshestMs(...candidates) {
   return best > -Infinity ? best : null;
 }
 
-/** The whole view-only board from one GraphQL answer. `now` is epoch milliseconds. */
+/** The whole board from one GraphQL answer. `now` is epoch milliseconds. */
 export function parseBoard(raw, now) {
   const repo = raw?.data?.repository;
   if (!repo) throw new Error('GitHub sent no repository');
@@ -616,7 +676,10 @@ export function parseBoard(raw, now) {
         : st?.status || st?.detail || st?.ask || summary;
     const statusText =
       section === 'attention'
-        ? rawStatus.replace(/^(?:(?:stuck|blocked)\s*:\s*)+/i, '').trim()
+        ? rawStatus
+            .replace(/^(?:(?:stuck|blocked)\s*:\s*)+/i, '')
+            .replace(/ · Comment @line .*$/, '')
+            .trim()
         : rawStatus;
     const updatedAt = freshestMs(
       st?.updatedAt ?? st?.commentUpdatedAt,
@@ -650,7 +713,20 @@ export function parseBoard(raw, now) {
         surface: surfaceOf(i.body),
       };
     }
-    if (section === 'attention') row.details = detailSections(st?.details);
+    if (section === 'attention') {
+      const { question, why } = splitAsk(detailSections(st?.details));
+      row.question = question;
+      row.details = why;
+      const start = statusText.replace(/…$/, '');
+      if (question.some((q) => q.heading.startsWith(start) || q.text.startsWith(start))) {
+        row.status = '';
+      }
+      // The line answers to `stuck` alone.
+      if (labels.includes('stuck')) {
+        row.asks = `${rawStatus}\n${st?.details ?? ''}`;
+        row.reply = waitingReply(card.comments, st);
+      }
+    }
     if (section === 'queued') {
       row.priority = PRIORITY_LABELS.filter((l) => labels.includes(l));
       row.tier = tierOf(labels, i.body);

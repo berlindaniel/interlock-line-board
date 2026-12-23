@@ -95,13 +95,102 @@ async function readJson(res) {
   return raw;
 }
 
+// ---- motion ----
+// Something moves here only when something happened, or while a pointer or focus is on it.
+
+const still = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+const EASE = 'cubic-bezier(0.16, 1, 0.3, 1)';
+
+/** Where every card stands, by issue, with the section it stands in. */
+function places() {
+  const at = new Map();
+  for (const c of root.querySelectorAll('article[data-card]')) {
+    const { left, top, width } = c.getBoundingClientRect();
+    const section = c.getAttribute('data-section');
+    at.set(c.getAttribute('data-card'), { left, top, width, section });
+  }
+  return at;
+}
+
+/**
+ * After a redraw, a card travels from where it stood. One that changed section goes over the others
+ * and is ringed, which stays when motion is reduced. One that only changed width fades in place.
+ */
+function travel(before) {
+  if (!before.size) return;
+  for (const c of root.querySelectorAll('article[data-card]')) {
+    const now = c.getBoundingClientRect();
+    if (!c.animate || now.top > innerHeight || now.bottom < 0) continue;
+    const was = before.get(c.getAttribute('data-card'));
+    const moved = was && was.section !== c.getAttribute('data-section');
+    if (moved) {
+      const ring = (color) => ({ outline: `3px solid ${color}` });
+      c.animate([ring('var(--accent)'), ring('transparent')], {
+        duration: 1400,
+        easing: 'ease-in',
+      });
+    }
+    if (still()) continue;
+    if (!was || (!moved && Math.abs(was.width - now.width) > 1)) {
+      c.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: EASE });
+      continue;
+    }
+    const [x, y] = [was.left - now.left, was.top - now.top];
+    if (Math.abs(x) + Math.abs(y) < 1) continue;
+    const zIndex = moved ? 1 : 0;
+    c.animate(
+      [
+        { transform: `translate(${x}px, ${y}px)`, zIndex },
+        { transform: 'none', zIndex },
+      ],
+      { duration: 420, easing: EASE },
+    );
+  }
+}
+
+// ---- the head of the page ----
+
+const ABOUT =
+  'The interlock line turns approved cards into pull requests for Interlock Golf. Claude or Gemini builds each one, the other checks it, and you step in when it needs an answer or a merge.';
+
+/** The Interlock mark. Its bars part while the page reads GitHub, and close when it has the news. */
+function markOf(cls) {
+  const svg = shape('svg', `mark ${cls}`, { viewBox: '0 0 100 100', 'aria-hidden': 'true' });
+  const plus = shape('g', 'plus', {});
+  plus.append(
+    shape('rect', 'bar', { x: 30.5, y: 38, width: 39, height: 9, rx: 4.5 }),
+    shape('rect', 'bar', { x: 45.5, y: 23, width: 9, height: 39, rx: 4.5 }),
+  );
+  svg.append(
+    shape('rect', 'tile', { width: 100, height: 100, rx: 22.4 }),
+    plus,
+    shape('rect', 'bar minus', { x: 30.5, y: 68, width: 39, height: 9, rx: 4.5 }),
+  );
+  return svg;
+}
+
+function brand(cls, about = ABOUT) {
+  const box = el('div', 'brand');
+  const h1 = el('h1', 'wordmark', 'interlock line');
+  h1.setAttribute('tabindex', '-1');
+  const name = el('div', 'name');
+  name.append(markOf(cls), h1);
+  box.append(name);
+  if (about) box.append(el('p', 'about', about));
+  return box;
+}
+
+const busy = (on) => {
+  for (const m of root.querySelectorAll('svg')) {
+    if (/^mark\b/.test(m.getAttribute('class'))) m.setAttribute('class', on ? 'mark busy' : 'mark');
+  }
+};
+
 function signIn(message) {
   shown = undefined;
   graph?.end();
   graph = undefined;
   root.replaceChildren();
-  const h1 = el('h1', '', 'Line board');
-  h1.setAttribute('tabindex', '-1');
   const box = el('div', 'signin');
   const input = el('input');
   input.type = 'password';
@@ -137,7 +226,7 @@ function signIn(message) {
   input.addEventListener('keydown', (ev) => {
     if (ev?.key === 'Enter') submit();
   });
-  box.append(h1, input, go, err);
+  box.append(brand('closing', ''), input, go, err);
   root.append(box);
 }
 
@@ -385,6 +474,15 @@ async function send(card) {
     fullAt = Date.now() + LOOK_AGAIN_MS;
     const at = boxes.get(n)?.sent(row);
     if (!typing()) at?.focus();
+    if (at && !still()) {
+      const rise = [
+        { opacity: 0, transform: 'translateY(16px)' },
+        { opacity: 1, transform: 'none' },
+      ];
+      for (const part of [at, at.nextSibling]) {
+        part?.animate?.(rise, { duration: 320, easing: EASE });
+      }
+    }
   } catch (e) {
     draft.sending = false;
     if (!read()) return signIn(e.message);
@@ -399,6 +497,8 @@ async function send(card) {
 function workCard(card) {
   const cls = card.section === 'attention' ? 'card card-attention' : 'card';
   const elCard = el('article', cls);
+  elCard.setAttribute('data-card', String(card.number));
+  elCard.setAttribute('data-section', card.section);
 
   const head = el('div', 'head');
   head.append(el('div', 'title', `#${card.number} ${card.title}`));
@@ -481,7 +581,7 @@ function agentRow(name, doing, cls) {
  * The cards in flight that the pulse tells of, each with its agents, beside the arcs that show how
  * long each has left. One of these lives from one full load to the next.
  */
-function agentGraph(rows, pulse) {
+function agentGraph(rows, pulse, from, fresh) {
   const byIssue = new Map(rows.map((r) => [r.number, r]));
   const box = el('div', 'flight');
   const blocks = el('div', 'blocks');
@@ -492,9 +592,38 @@ function agentGraph(rows, pulse) {
   let cards = [];
   let dots = [];
   let ticking = [];
-  let hubs = new Map();
+  // A redraw makes a new graph, whose cards glide on from where the last one had them.
+  let hubs = from ?? new Map();
   let frame = 0;
-  let gliding = false;
+  let gliding = hubs.size > 0;
+  // A spark runs from each agent to the PR mark once for each piece of news, and while a card is lit.
+  let news = fresh;
+  let lit;
+
+  const light = (issue) => {
+    if (lit === issue) return;
+    lit = issue;
+    news = false;
+    svg.setAttribute('class', svgClass());
+    for (const w of svg.children) wire(w);
+    for (const b of blocks.children) {
+      b.setAttribute('data-lit', String(b.getAttribute('data-card') === String(lit)));
+    }
+  };
+  const svgClass = () => `graph${news && !gliding ? ' news' : ''}${lit ? ' has-lit' : ''}`;
+  const wire = (w) => {
+    const n = w.getAttribute('data-issue');
+    if (n) w.setAttribute('class', n === String(lit) ? 'wire lit' : 'wire');
+  };
+  const issueAt = (ev) =>
+    Number(ev.target.closest?.('[data-issue]')?.getAttribute('data-issue')) || undefined;
+  svg.addEventListener('pointerover', (ev) => light(issueAt(ev)));
+  svg.addEventListener('pointerleave', () => light(undefined));
+  svg.addEventListener('click', (ev) => {
+    const b = [...blocks.children].find((x) => x.getAttribute('data-card') === String(issueAt(ev)));
+    b?.scrollIntoView({ block: 'nearest', behavior: still() ? 'auto' : 'smooth' });
+    b?.querySelector('a')?.focus({ preventScroll: true });
+  });
 
   const write = () => {
     for (const { node, say } of ticking) {
@@ -516,31 +645,33 @@ function agentGraph(rows, pulse) {
     for (const h of plan.hubs) {
       const card = cards.find((c) => c.issue === h.issue);
       const tone = h.known ? '' : ' unknown';
-      parts.push(shape('line', `path${tone}`, { x1: h.x, y1: h.y, x2: target.x, y2: target.y }));
-      if (h.tail)
-        parts.push(shape('line', 'tail', { x1: h.x, y1: h.y, x2: h.tail.x, y2: h.tail.y }));
+      const g = shape('g', 'wire', { 'data-issue': String(h.issue) });
+      wire(g);
+      const own = [];
+      own.push(shape('line', `path${tone}`, { x1: h.x, y1: h.y, x2: target.x, y2: target.y }));
+      if (h.tail) own.push(shape('line', 'tail', { x1: h.x, y1: h.y, x2: h.tail.x, y2: h.tail.y }));
       if (h.checks) {
-        parts.push(shape('circle', 'ahead', { cx: h.checks.x, cy: h.checks.y, r: 4 }));
+        own.push(shape('circle', 'ahead', { cx: h.checks.x, cy: h.checks.y, r: 4 }));
         // A phone has no room for it beside the cards' own numbers.
         if (wide) {
-          parts.push(shape('text', 'ahead-label', { x: h.checks.x, y: h.checks.y + 19 }, 'Checks'));
+          own.push(shape('text', 'ahead-label', { x: h.checks.x, y: h.checks.y + 19 }, 'Checks'));
         }
       }
-      const own = dots.filter((d) => d.issue === h.issue);
-      own.forEach((d, i) => {
+      const mine = dots.filter((d) => d.issue === h.issue);
+      mine.forEach((d, i) => {
         // On a phone the list is below the arcs, so a card's agents sit around it instead.
-        const spread = (i - (own.length - 1) / 2) * 11;
+        const spread = (i - (mine.length - 1) / 2) * 11;
         const p = wide ? d.at : { x: h.x - 24, y: h.y + spread };
         const from = d.parent && wide ? d.parent.at : { x: h.x, y: h.y };
         const bend = d.parent ? p.x : (p.x + from.x) / 2;
-        parts.push(
-          shape('path', 'edge', {
-            d: `M${p.x} ${p.y}C${bend} ${p.y} ${d.parent ? p.x : bend} ${from.y} ${from.x} ${from.y}`,
-          }),
+        const way = `M${p.x} ${p.y}C${bend} ${p.y} ${d.parent ? p.x : bend} ${from.y} ${from.x} ${from.y}`;
+        own.push(
+          shape('path', 'edge', { d: way }),
+          shape('path', 'spark', { d: way, pathLength: '100' }),
         );
-        if (wide) parts.push(shape('line', 'lead', { x1: d.end, y1: p.y, x2: p.x, y2: p.y }));
+        if (wide) own.push(shape('line', 'lead', { x1: d.end, y1: p.y, x2: p.x, y2: p.y }));
         const size = d.parent ? 3.5 : wide ? 6 : 4.5;
-        parts.push(
+        own.push(
           d.script
             ? shape('rect', 'agent script', {
                 x: p.x - size,
@@ -552,7 +683,7 @@ function agentGraph(rows, pulse) {
             : shape('circle', 'agent', { cx: p.x, cy: p.y, r: size }),
         );
       });
-      parts.push(
+      own.push(
         shape('circle', `hub${card?.wait ? ' waiting' : tone}`, { cx: h.x, cy: h.y, r: 8 }),
         shape(
           'text',
@@ -560,13 +691,21 @@ function agentGraph(rows, pulse) {
           { x: wide ? h.x : h.x - 8, y: h.y - 15 },
           `#${h.issue}`,
         ),
+        shape('path', 'spark onward', {
+          d: `M${h.x} ${h.y}L${target.x} ${target.y}`,
+          pathLength: '100',
+        }),
+        shape('circle', 'hit', { cx: h.x, cy: h.y, r: 22 }),
       );
+      g.append(...own);
+      parts.push(g);
     }
     parts.push(
       shape('circle', 'target', { cx: target.x, cy: target.y, r: target.r }),
       shape('text', 'target-label', { x: target.x, y: target.y + 4.5 }, 'PR'),
     );
     svg.replaceChildren(...parts);
+    svg.setAttribute('class', svgClass());
   }
 
   function place(glide) {
@@ -601,8 +740,7 @@ function agentGraph(rows, pulse) {
       hubs = new Map(now.map((h) => [h.issue, h]));
       paint({ ...to, hubs: now }, wide);
     };
-    const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    gliding = (glide || gliding) && !still && to.hubs.some((h) => from.has(h.issue));
+    gliding = (glide || gliding) && !still() && to.hubs.some((h) => from.has(h.issue));
     if (!gliding) return draw(to.hubs);
     const start = performance.now();
     const step = (t) => {
@@ -612,16 +750,22 @@ function agentGraph(rows, pulse) {
         if (!was) return h;
         return { ...h, x: was.x + (h.x - was.x) * k, y: was.y + (h.y - was.y) * k };
       };
-      draw(to.hubs.map(mix));
       gliding = k < 1;
+      draw(to.hubs.map(mix));
       if (gliding) frame = requestAnimationFrame(step);
     };
-    frame = requestAnimationFrame(step);
+    step(start);
   }
 
   function block(card) {
     const row = byIssue.get(card.issue);
     const b = el('article', 'block');
+    b.setAttribute('data-card', String(card.issue));
+    b.setAttribute('data-section', 'active');
+    b.addEventListener('pointerenter', () => light(card.issue));
+    b.addEventListener('pointerleave', () => light(undefined));
+    b.addEventListener('focusin', () => light(card.issue));
+    b.addEventListener('focusout', () => light(undefined));
     const title = externalLink(
       row.url,
       `#${row.number} ${row.title}`,
@@ -689,9 +833,16 @@ function agentGraph(rows, pulse) {
   watch.observe(box);
   return {
     box,
-    show: (next) => show(next, true),
+    at: () => hubs,
+    /** Draws it at once now that it is on the page, so no frame goes by without it. */
+    settle: () => place(false),
+    show: (next) => {
+      news = true;
+      show(next, true);
+    },
     /** Time passed: the figures count down and the cards move up, with nothing asked of GitHub. */
     pass: () => {
+      news = false;
       write();
       place(false);
     },
@@ -713,10 +864,10 @@ function inFlight(board) {
 let graph;
 let shown;
 
-function flightSection(rows, pulse) {
+function flightSection(rows, pulse, from, fresh) {
   const sec = el('section', 'section flying');
   sec.append(el('h2', '', `Active · ${rows.length}`));
-  graph = agentGraph(rows, pulse);
+  graph = agentGraph(rows, pulse, from, fresh);
   sec.append(graph.box);
   return sec;
 }
@@ -727,14 +878,14 @@ const BEAT_MS = 30_000;
 const FULL_MS = 30 * 60_000;
 let timer;
 let askAt = Infinity;
-/** When to read the whole board again because an answer should have been taken up by then. */
+/** When to read the whole board again: sooner when an answer should have been taken up by then. */
 let fullAt = Infinity;
 
 /** While the page is in view: figures every 30 seconds, and GitHub only when the line has news. */
 function beat() {
   clearTimeout(timer);
   if (document.visibilityState === 'hidden' || !shown || onGuide()) return;
-  if (Date.now() - shown.at > FULL_MS || Date.now() >= fullAt) return load(true);
+  if (Date.now() >= fullAt) return load(true);
   if (Date.now() >= askAt) return ask();
   if (graph && !typing() && !inFlight(shown.board).length)
     return draw(shown.board, shown.at, shown.offlineAt);
@@ -751,7 +902,7 @@ async function ask() {
     askAt = Date.now() + nextAskMs(pulse, Date.now());
     if (
       signature(pulse) !== signature(from.board.pulse) ||
-      (pulse && !graph && pulse.cards.length)
+      (pulse && !inFlight(from.board).length && pulse.cards.length)
     ) {
       return load(true);
     }
@@ -916,6 +1067,26 @@ function blockOf(b) {
   return put(el('p'), b.runs);
 }
 
+let reading;
+
+/** Marks in the contents the section being read. */
+function follow(contents, body) {
+  reading?.disconnect();
+  if (!globalThis.IntersectionObserver) return;
+  reading = new IntersectionObserver(
+    (seen) => {
+      const at = seen.find((s) => s.isIntersecting)?.target.id;
+      if (!at) return;
+      for (const a of contents.children) {
+        if (a.getAttribute('href') === `#${at}`) a.setAttribute('aria-current', 'true');
+        else a.removeAttribute('aria-current');
+      }
+    },
+    { rootMargin: '-15% 0px -75% 0px' },
+  );
+  for (const s of body.children) reading.observe(s);
+}
+
 function guideSection(text) {
   const { sections } = parseGuide(text);
   if (!sections.length) return el('p', 'muted empty', 'The line has not published its guide yet.');
@@ -933,6 +1104,7 @@ function guideSection(text) {
     body.append(section);
   }
   page.append(contents, body);
+  follow(contents, body);
   return page;
 }
 
@@ -996,20 +1168,78 @@ function switchTone(sw) {
   return 'healing';
 }
 
+const SECTIONS = [
+  ['attention', 'Needs attention'],
+  ['proposed', 'Proposed'],
+  ['active', 'Active'],
+  ['queued', 'Queued'],
+];
+let only = 'all';
+let counts = {};
+
+/** The sections with their counts. Pressing one shows it alone; pressing it again shows them all. */
+function picker(board) {
+  const some = SECTIONS.filter(([key]) => board[key].length);
+  if (some.length < 2 || !some.some(([key]) => key === only)) only = 'all';
+  if (some.length < 2) return undefined;
+  const bar = el('div', 'picker');
+  bar.setAttribute('role', 'group');
+  bar.setAttribute('aria-label', 'Show');
+  for (const [key, label] of [['all', 'All'], ...some]) {
+    const b = el('button', `pick pick-${key}`, label);
+    b.type = 'button';
+    b.setAttribute('data-key', `pick-${key}`);
+    b.setAttribute('aria-pressed', String(only === key));
+    if (key !== 'all') {
+      const n = board[key].length;
+      const count = el('span', 'count', String(n));
+      b.append(count);
+      if ((counts[key] ?? n) !== n && !still()) {
+        const from = `translateY(${n > counts[key] ? 10 : -10}px)`;
+        count.animate(
+          [
+            { transform: from, opacity: 0 },
+            { transform: 'none', opacity: 1 },
+          ],
+          {
+            duration: 360,
+            easing: EASE,
+          },
+        );
+      }
+    }
+    b.addEventListener('click', () => {
+      only = only === key ? 'all' : key;
+      draw(shown.board, shown.at, shown.offlineAt);
+    });
+    bar.append(b);
+  }
+  counts = Object.fromEntries(SECTIONS.map(([key]) => [key, board[key].length]));
+  return bar;
+}
+
+let drawnAt;
+
 function draw(board, loadedAt, offlineAt) {
+  const before = places();
+  const hubs = graph?.at();
+  const closing = drawnAt === loadedAt ? '' : 'closing';
+  drawnAt = loadedAt;
   // The page redraws by itself while someone reads it, so what they opened stays open.
   const opened = new Set(
     [...root.querySelectorAll('details[open]')].map((d) => d.getAttribute('data-key')),
   );
   const focused = root.contains(document.activeElement)
-    ? document.activeElement.getAttribute('href')
+    ? document.activeElement.getAttribute('href') || document.activeElement.getAttribute('data-key')
     : null;
   const restore = () => {
     for (const d of root.querySelectorAll('details')) {
       if (opened.has(d.getAttribute('data-key'))) d.setAttribute('open', '');
     }
     if (focused) {
-      const again = [...root.querySelectorAll('a')].find((a) => a.getAttribute('href') === focused);
+      const again =
+        [...root.querySelectorAll('a')].find((a) => a.getAttribute('href') === focused) ??
+        [...root.querySelectorAll('button')].find((b) => b.getAttribute('data-key') === focused);
       again?.focus();
     }
   };
@@ -1018,7 +1248,7 @@ function draw(board, loadedAt, offlineAt) {
   if (shown?.board !== board) {
     askAt = Date.now() + nextAskMs(board.pulse, Date.now());
     const waits = board.attention.some((r) => replyWaits(r.reply));
-    fullAt = waits ? Date.now() + LOOK_AGAIN_MS : Infinity;
+    fullAt = waits ? Date.now() + LOOK_AGAIN_MS : loadedAt + FULL_MS;
   }
   boxes.clear();
   shown = { board, at: loadedAt, offlineAt };
@@ -1026,11 +1256,10 @@ function draw(board, loadedAt, offlineAt) {
 
   const header = el('header', 'topbar');
   const titleGroup = el('div', 'title-group');
-  const h1 = el('h1', '', 'Line board');
-  h1.setAttribute('tabindex', '-1');
+  titleGroup.append(tabs());
   const sw = board.control?.switch ?? 'paused';
   const swPill = el('span', `pill pill-${switchTone(sw)}`, `Switch · ${sw}`);
-  titleGroup.append(h1, swPill);
+  titleGroup.append(swPill);
   if (board.stale) {
     const { minutes } = board.stale;
     const text = minutes === null ? 'No line update' : `Last line update ${ageText(minutes)}`;
@@ -1038,17 +1267,17 @@ function draw(board, loadedAt, offlineAt) {
   }
   if (board.truncated) titleGroup.append(pill('List truncated', 'healing'));
 
-  titleGroup.append(tabs());
   const controls = el('div', 'controls');
   const refresh = el('button', 'quiet', offlineAt ? 'Try again' : 'Refresh');
   refresh.type = 'button';
+  refresh.setAttribute('data-key', 'refresh');
   refresh.addEventListener('click', () => {
     refresh.disabled = true;
     load();
   });
   controls.append(refresh);
   header.append(titleGroup, controls);
-  root.append(header);
+  root.append(brand(closing), header);
 
   if (offlineAt) {
     root.append(el('p', 'error', `Offline. This list is from ${when(offlineAt)}.`));
@@ -1070,9 +1299,13 @@ function draw(board, loadedAt, offlineAt) {
     root.append(alerts);
   }
 
-  const flying = offlineAt ? [] : inFlight(board);
-  if (flying.length) root.append(flightSection(flying, board.pulse));
-  const active = board.active.filter((r) => !flying.includes(r));
+  const pick = picker(board);
+  if (pick) root.append(pick);
+  const list = (key) => (only === 'all' || only === key ? board[key] : []);
+
+  const flying = offlineAt ? [] : inFlight(board).filter((r) => list('active').includes(r));
+  if (flying.length) root.append(flightSection(flying, board.pulse, hubs, Boolean(closing)));
+  const active = list('active').filter((r) => !flying.includes(r));
 
   const total =
     board.proposed.length + board.active.length + board.attention.length + board.queued.length;
@@ -1082,24 +1315,25 @@ function draw(board, loadedAt, offlineAt) {
   } else if (total) {
     const cols = el('div', 'cols');
     const main = el('div', 'main');
-    appendSection(main, 'Proposed PRs', board.proposed);
+    appendSection(main, 'Proposed PRs', list('proposed'));
     appendSection(main, flying.length ? 'Also active' : 'Active', active);
     if (main.children.length) cols.append(main);
 
     const side = el('div', 'side');
-    appendSection(side, 'Needs attention', board.attention);
-    appendSection(side, 'Queued', board.queued);
+    appendSection(side, 'Needs attention', list('attention'));
+    appendSection(side, 'Queued', list('queued'));
     if (side.children.length) cols.append(side);
 
     if (cols.children.length) root.append(cols);
   }
 
-  if (board.merged.length) root.append(mergedStrip(board.merged));
+  if (board.merged.length && only === 'all') root.append(mergedStrip(board.merged));
 
   root.append(footer(loadedAt, offlineAt));
 
   restore();
-  graph?.pass();
+  graph?.settle();
+  travel(before);
   clearTimeout(timer);
   timer = setTimeout(beat, BEAT_MS);
 }
@@ -1143,13 +1377,16 @@ async function load(quiet) {
     timer = setTimeout(beat, BEAT_MS);
   };
   if (quiet === true && typing()) return wait();
-  fullAt = Infinity;
+  fullAt = Date.now() + 5 * 60_000;
+  if (shown) busy(true);
+  else root.replaceChildren(brand('busy'));
   try {
     const res = await call(token, queryRequest());
     const now = Date.now();
     const board = parseBoard(await readJson(res), now);
     if (quiet === true && typing()) {
       fullAt = 0;
+      busy(false);
       return wait();
     }
     remember(board, now);
@@ -1158,7 +1395,7 @@ async function load(quiet) {
     if (!read()) return signIn(e.message);
     if (quiet === true && shown) {
       askAt = Date.now() + 2 * 60_000;
-      shown.at = Date.now() - FULL_MS + 5 * 60_000;
+      busy(false);
       timer = setTimeout(beat, BEAT_MS);
       return;
     }

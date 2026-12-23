@@ -1,4 +1,10 @@
+@font-face {
+  font-family: wordmark;
+  src: url('wordmark.woff2') format('woff2');
+  font-weight: 700;
+}
 :root {
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
   --bg: #f6f6f2;
   --card-bg: #ffffff;
   --card-border: #e3e3dc;
@@ -80,6 +86,114 @@ h2 {
   color: var(--muted);
   margin: 24px 0 10px;
 }
+.brand {
+  margin-bottom: 18px;
+}
+.name {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.wordmark {
+  font-family: wordmark, system-ui, sans-serif;
+  font-size: 1.85rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  word-spacing: 0.12em;
+}
+.about {
+  max-width: 62ch;
+  margin: 10px 0 0;
+  color: var(--muted);
+  text-wrap: balance;
+}
+.mark {
+  flex: none;
+  width: 44px;
+  height: 44px;
+}
+.tile {
+  fill: #2a9142;
+}
+.bar {
+  fill: #fff;
+}
+.closing .plus {
+  animation: close-down 620ms var(--ease);
+}
+.closing .minus {
+  animation: close-up 620ms var(--ease);
+}
+.busy .plus {
+  animation: close-down 520ms ease-in-out infinite alternate-reverse;
+}
+.busy .minus {
+  animation: close-up 520ms ease-in-out infinite alternate-reverse;
+}
+@keyframes close-down {
+  from {
+    transform: translateY(-12px);
+  }
+}
+@keyframes close-up {
+  from {
+    transform: translateY(12px);
+  }
+}
+.picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 20px;
+}
+.pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--card-border);
+  border-radius: 999px;
+  background: var(--card-bg);
+  color: var(--fg);
+  font: inherit;
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition:
+    background-color 150ms,
+    border-color 150ms,
+    transform 150ms var(--ease);
+}
+.pick:hover {
+  border-color: var(--field-border);
+}
+.pick[aria-pressed='true'] {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--bg);
+}
+.count {
+  display: inline-block;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pick[aria-pressed='true'] .count {
+  color: inherit;
+}
+.pick-attention:not([aria-pressed='true']) {
+  background: var(--attention-bg);
+  color: var(--attention-fg);
+}
+.pick-attention:not([aria-pressed='true']) .count {
+  color: inherit;
+}
+.pick:active,
+.go:active:not(:disabled),
+.link-btn:active {
+  transform: scale(0.97);
+}
 .muted {
   color: var(--muted);
 }
@@ -118,6 +232,7 @@ h2 {
   gap: 12px;
 }
 .card {
+  position: relative;
   padding: 14px 16px;
   background: var(--card-bg);
   border: 1px solid var(--card-border);
@@ -225,6 +340,25 @@ summary {
   color: var(--muted);
   cursor: pointer;
 }
+details {
+  interpolate-size: allow-keywords;
+}
+details::details-content {
+  height: 0;
+  overflow: clip;
+  opacity: 0;
+  transition:
+    height 260ms var(--ease),
+    opacity 200ms,
+    content-visibility 260ms allow-discrete;
+}
+details[open]::details-content {
+  height: auto;
+  opacity: 1;
+}
+summary:hover {
+  color: var(--fg);
+}
 .why {
   margin-top: 6px;
 }
@@ -260,6 +394,9 @@ summary {
   margin-top: 10px;
 }
 .link-btn {
+  transition:
+    background-color 150ms,
+    transform 150ms var(--ease);
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -287,9 +424,6 @@ summary {
 }
 .signin {
   max-width: 28rem;
-}
-.signin h1 {
-  margin-bottom: 16px;
 }
 input[type='password'] {
   display: block;
@@ -346,6 +480,7 @@ button.go:disabled {
   cursor: default;
 }
 button.go {
+  transition: transform 150ms var(--ease);
   margin-top: 10px;
   min-height: 44px;
   padding: 0 18px;
@@ -486,6 +621,84 @@ a:focus-visible {
   stroke: var(--active-fg);
   stroke-width: 1.5;
 }
+.wire,
+.block {
+  transition: opacity 180ms;
+}
+.has-lit .wire:not(.lit) {
+  opacity: 0.35;
+}
+.block[data-lit='false']:has(~ [data-lit='true']),
+.block[data-lit='true'] ~ .block[data-lit='false'] {
+  opacity: 0.65;
+}
+.hit {
+  fill: transparent;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.spark {
+  fill: none;
+  stroke: var(--active-fg);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 10 200;
+  stroke-dashoffset: 10;
+  opacity: 0;
+}
+.news .spark {
+  animation: run 620ms ease-in-out 1;
+}
+.news .onward {
+  animation: run 820ms ease-in-out 460ms 1;
+}
+.lit .spark {
+  animation: lead 1.6s linear infinite;
+}
+.lit .onward {
+  animation-name: onward;
+}
+/* While a card is lit: the agent's leg takes the first half of each turn, the way on the second. */
+@keyframes lead {
+  from {
+    stroke-dashoffset: 10;
+    opacity: 1;
+  }
+  50% {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+  51%,
+  to {
+    stroke-dashoffset: -100;
+    opacity: 0;
+  }
+}
+@keyframes onward {
+  from,
+  49% {
+    stroke-dashoffset: 10;
+    opacity: 0;
+  }
+  50% {
+    stroke-dashoffset: 10;
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+}
+@keyframes run {
+  from {
+    stroke-dashoffset: 10;
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: -100;
+    opacity: 1;
+  }
+}
 .target {
   fill: var(--accent);
 }
@@ -602,6 +815,10 @@ a:focus-visible {
 .contents a:hover {
   color: var(--fg);
   text-decoration: underline;
+}
+.guide .contents a[aria-current] {
+  color: var(--fg);
+  font-weight: 600;
 }
 .guide section {
   scroll-margin-top: 16px;
@@ -818,6 +1035,25 @@ a:focus-visible {
   .main > .section:first-child h2,
   .side > .section:first-child h2 {
     margin-top: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .closing .plus,
+  .closing .minus,
+  .busy .plus,
+  .busy .minus,
+  .news .spark,
+  .lit .spark {
+    animation: none;
+  }
+  .busy {
+    opacity: 0.55;
+  }
+  .pick,
+  .wire,
+  .block,
+  details::details-content {
+    transition: none;
   }
 }
 footer {

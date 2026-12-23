@@ -1,5 +1,11 @@
 // The view-only board page. It draws with createElement and textContent only, so nothing from an issue or PR is markup.
-import { parseBoard, queryRequest, tokenKindProblem, tokenProblem } from './board.mjs';
+import {
+  parseBoard,
+  queryProblem,
+  queryRequest,
+  tokenKindProblem,
+  tokenProblem,
+} from './board.mjs';
 
 const KEY = 'line-board-token';
 const LAST = 'line-board-last';
@@ -63,16 +69,8 @@ async function call(token, req) {
 
 async function readJson(res) {
   const raw = await res.json();
-  if (Array.isArray(raw.errors) && raw.errors.length) {
-    const forbidden = raw.errors.some(
-      (e) => e?.type === 'FORBIDDEN' || /not accessible/i.test(String(e?.message ?? '')),
-    );
-    throw new Error(
-      forbidden
-        ? 'This token needs Issues (read-only) and Pull requests (read-only) on this repo.'
-        : 'GitHub could not run the query for this token.',
-    );
-  }
+  const problem = queryProblem(raw);
+  if (problem) throw new Error(problem);
   return raw;
 }
 
@@ -163,6 +161,71 @@ function alertCard(a) {
   return card;
 }
 
+const CHECK_TONE = { pass: 'proposed', fail: 'attention', pending: 'healing' };
+const pill = (text, tone) => el('span', `pill pill-${tone ?? 'queued'}`, text);
+const checkPill = (name, state) => pill(`${name} · ${state}`, CHECK_TONE[state]);
+
+function tagRow(...tags) {
+  const row = el('div', 'tags');
+  row.append(...tags.filter(Boolean));
+  return row;
+}
+
+function sizeText({ additions, deletions, files, visuals }) {
+  return [
+    additions === undefined || deletions === undefined ? '' : `+${additions}/-${deletions}`,
+    files === undefined ? '' : `${files} ${files === 1 ? 'file' : 'files'}`,
+    visuals === undefined ? '' : `${visuals} ${visuals === 1 ? 'visual' : 'visuals'}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function triageBlocks(t) {
+  const blocks = [
+    tagRow(
+      t.tier && pill(t.tier),
+      t.surface && pill(t.surface),
+      checkPill('gate', t.gate),
+      checkPill('review/check', t.review),
+      t.conflicting && pill('CONFLICTING', 'attention'),
+    ),
+  ];
+  const size = sizeText(t);
+  if (size) blocks.push(el('p', 'meta-item', size));
+  if (t.decisions.length) {
+    const box = el('div', 'decisions');
+    const list = el('ul');
+    for (const d of t.decisions) list.append(el('li', '', d));
+    box.append(el('h3', '', 'High-Leverage Decisions'), list);
+    blocks.push(box);
+  }
+  return blocks;
+}
+
+function queueTags(card) {
+  const blocker = ({ number, state }) =>
+    state === 'closed'
+      ? pill(`#${number} closed`)
+      : pill(`Blocked by #${number}`, state === 'open' ? 'healing' : 'queued');
+  return tagRow(
+    ...(card.blockedBy ?? []).map(blocker),
+    ...(card.priority ?? []).map((p) => pill(p, 'attention')),
+    card.tier && pill(card.tier),
+    card.surface && pill(card.surface),
+  );
+}
+
+function stuckDetails(sections) {
+  const box = el('details', 'why');
+  box.append(el('summary', '', 'Details'));
+  for (const s of sections) {
+    if (s.heading) box.append(el('h3', '', s.heading));
+    if (s.text) box.append(el('p', 'status prose', s.text));
+  }
+  return box;
+}
+
 function workCard(card) {
   const cls = card.section === 'attention' ? 'card card-attention' : 'card';
   const elCard = el('article', cls);
@@ -180,9 +243,16 @@ function workCard(card) {
   head.append(meta);
   elCard.append(head);
 
+  if (card.section === 'queued') {
+    const tags = queueTags(card);
+    if (tags.children.length) elCard.append(tags);
+  }
+  if (card.triage) elCard.append(...triageBlocks(card.triage));
+
   if (card.status) {
     elCard.append(el('p', 'status', card.status));
   }
+  if (card.details?.length) elCard.append(stuckDetails(card.details));
 
   const links = el('div', 'links');
   if (card.url) {
@@ -222,6 +292,23 @@ function appendSection(parent, heading, cards) {
   parent.append(sec);
 }
 
+function mergedStrip(merged) {
+  const box = el('details', 'merged');
+  box.append(el('summary', '', `Recently Auto-Merged · ${merged.length}`));
+  const list = el('ul');
+  for (const m of merged) {
+    const item = el('li');
+    const label = `#${m.number} ${m.title}`;
+    item.append(
+      externalLink(m.url, label, `PR ${label}`, 'merged-link'),
+      el('span', 'meta-item', [m.tier, m.by, ageText(m.mergedMinutes)].filter(Boolean).join(' · ')),
+    );
+    list.append(item);
+  }
+  box.append(list);
+  return box;
+}
+
 function actions(...buttons) {
   const d = el('div', 'actions');
   d.append(...buttons);
@@ -254,6 +341,12 @@ function draw(board, loadedAt, offlineAt) {
   const sw = board.control?.switch ?? 'paused';
   const swPill = el('span', `pill pill-${switchTone(sw)}`, `Switch · ${sw}`);
   titleGroup.append(h1, swPill);
+  if (board.stale) {
+    const { minutes } = board.stale;
+    const text = minutes === null ? 'No line update' : `Last line update ${ageText(minutes)}`;
+    titleGroup.append(pill(text, 'healing'));
+  }
+  if (board.truncated) titleGroup.append(pill('List truncated', 'healing'));
 
   const controls = el('div', 'controls');
   const refresh = el('button', 'quiet', offlineAt ? 'Try again' : 'Refresh');
@@ -299,6 +392,8 @@ function draw(board, loadedAt, offlineAt) {
     root.append(cols);
   }
 
+  if (board.merged.length) root.append(mergedStrip(board.merged));
+
   const foot = el('footer');
   const stamp = offlineAt ?? loadedAt;
   foot.append(el('p', 'foot-meta', stamp ? `Updated ${when(stamp)}` : ''));
@@ -322,6 +417,7 @@ function isCurrentBoard(b) {
     Array.isArray(b.active) &&
     Array.isArray(b.attention) &&
     Array.isArray(b.queued) &&
+    Array.isArray(b.merged) &&
     Array.isArray(b.alerts)
   );
 }

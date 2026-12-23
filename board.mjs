@@ -13,15 +13,29 @@ export const BOARD = {
 export const LABELS = ['proposed', 'running', 'healing', 'stuck', 'ready', 'needs-dan', 'landing'];
 export const MAX_TOKEN_DAYS = 90;
 const DAY_MS = 86_400_000;
+/**
+ * How long active cards may go without a line write before the header says so. The line edits a status
+ * only when it changes (scripts/line/state.mts), so a long quiet step shows it too.
+ */
+export const STALE_MINUTES = 15;
+const MERGED_SHOWN = 10;
+const SURFACES = ['ios', 'web', 'api', 'engine', 'infra', 'mixed'];
+const PRIORITY_LABELS = ['main-red', 'priority:high'];
 
 export const API = 'https://api.github.com';
 
-/** One read-only query: the control issue, open cards with line labels, and open PRs. */
+/**
+ * One read-only query: the control issue, open cards with line labels, open and merged PRs, and the
+ * numbers of open and closed issues so a blocker's state can be told.
+ */
 export const QUERY = `query($owner: String!, $repo: String!) {
   repository(owner: $owner, name: $repo) {
     pinnedIssues(first: 10) { nodes { issue { ...F } } }
-    issues(first: 100, states: OPEN, labels: ["proposed","running","healing","stuck","ready","needs-dan","landing"], orderBy: {field: CREATED_AT, direction: ASC}) { nodes { ...F } }
+    issues(first: 100, states: OPEN, labels: ["proposed","running","healing","stuck","ready","needs-dan","landing"], orderBy: {field: CREATED_AT, direction: ASC}) { pageInfo { hasNextPage } nodes { ...F } }
+    openIssues: issues(first: 100, states: OPEN, orderBy: {field: CREATED_AT, direction: DESC}) { nodes { number } }
+    closedIssues: issues(first: 100, states: CLOSED, orderBy: {field: UPDATED_AT, direction: DESC}) { nodes { number } }
     pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      pageInfo { hasNextPage }
       nodes {
         number
         title
@@ -30,7 +44,18 @@ export const QUERY = `query($owner: String!, $repo: String!) {
         updatedAt
         author { login __typename }
         closingIssuesReferences(first: 5) { nodes { number } }
+        mergeable
+        additions
+        deletions
+        changedFiles
+        body
       }
+    }
+    heads: pullRequests(first: 50, states: OPEN, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes { number commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 20) { pageInfo { hasNextPage } nodes { ... on StatusContext { context state } } } } } } } }
+    }
+    mergedPrs: pullRequests(first: 100, states: MERGED, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes { number title body mergedAt author { login __typename } mergedBy { login __typename } }
     }
   }
 }
@@ -39,8 +64,27 @@ fragment F on Issue {
   author { login __typename }
   editor { login __typename }
   labels(first: 20) { nodes { name } }
-  comments(last: 30) { nodes { databaseId body createdAt updatedAt author { login __typename } } }
+  comments(last: 50) { pageInfo { hasPreviousPage } nodes { databaseId body createdAt updatedAt author { login __typename } } }
 }`;
+
+/**
+ * Commit statuses are asked for under their own alias, so a token that may not read them loses the
+ * check pills and nothing else: a refusal can null everything up to the list entry it sits in.
+ */
+const onChecksOnly = (e) => Array.isArray(e?.path) && e.path[1] === 'heads';
+
+/** Why a GraphQL answer cannot be drawn, or nothing when it can. */
+export function queryProblem(raw) {
+  const errors = Array.isArray(raw?.errors) ? raw.errors : [];
+  const fatal = errors.filter((e) => !onChecksOnly(e) || !raw?.data?.repository);
+  if (!fatal.length) return undefined;
+  const forbidden = fatal.some(
+    (e) => e?.type === 'FORBIDDEN' || /not accessible/i.test(String(e?.message ?? '')),
+  );
+  return forbidden
+    ? 'This token needs Issues (read-only) and Pull requests (read-only) on this repo.'
+    : 'GitHub could not run the query for this token.';
+}
 
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 const isDan = (a) => a?.__typename === 'User' && same(a.login, BOARD.dan);
@@ -65,6 +109,115 @@ export function prUrl(number) {
   return `https://github.com/${BOARD.owner}/${BOARD.repo}/pull/${number}`;
 }
 
+/** The text under a `##` or `###` heading, up to the next heading. */
+function sectionOf(markdown, name) {
+  const lines = String(markdown ?? '')
+    .replace(/\r\n/g, '\n')
+    .split('\n');
+  const at = lines.findIndex(
+    (l) => /^#{2,3}\s/.test(l) && l.replace(/^#+/, '').trim().toLowerCase() === name.toLowerCase(),
+  );
+  if (at < 0) return '';
+  const rest = lines.slice(at + 1);
+  const end = rest.findIndex((l) => /^#{1,3}\s/.test(l));
+  return rest
+    .slice(0, end < 0 ? rest.length : end)
+    .join('\n')
+    .trim();
+}
+
+/** A stuck status's markdown as headed blocks of plain text, nothing cut. Code fence marks are dropped. */
+export function detailSections(markdown) {
+  const out = [];
+  let heading = '';
+  let lines = [];
+  let fenced = false;
+  const flush = () => {
+    const text = lines.join('\n').trim();
+    if (heading || text) out.push({ heading, text });
+  };
+  for (const line of String(markdown ?? '').split('\n')) {
+    if (/^\s*```/.test(line)) {
+      fenced = !fenced;
+      continue;
+    }
+    const h = fenced ? null : /^#{1,6}\s+(.*)$/.exec(line.trim());
+    if (h) {
+      flush();
+      heading = h[1].trim();
+      lines = [];
+    } else {
+      lines.push(line);
+    }
+  }
+  flush();
+  return out;
+}
+
+const NO_DECISION =
+  /^(?:none|n\/a|nil|nothing|no\s+high-leverage\s+decisions?(?:\s+made)?|none\s+beyond\s+the\s+card)\.?$/i;
+
+/** The bullets under `## High-Leverage Decisions`, or on a `High-Leverage Decisions:` line. */
+export function highLeverage(body) {
+  const items = [];
+  for (const raw of sectionOf(body, 'High-Leverage Decisions').split('\n')) {
+    const line = raw.trim();
+    // The blockquote is the line's own hold note, not a decision.
+    if (!line || line.startsWith('>') || /^`?Guardrail:/.test(line)) continue;
+    const bullet = /^(?:[-*•]|\d+\.)\s+/.exec(line);
+    if (!bullet && /^\s/.test(raw) && items.length) items[items.length - 1] += ` ${line}`;
+    else items.push(line.slice(bullet?.[0].length ?? 0));
+  }
+  for (const m of String(body ?? '').matchAll(
+    /^\s*(?:[-*]\s+)?(?:\*\*)?High-Leverage Decisions(?:\*\*)?:[ \t]*(.+?)\s*$/gim,
+  )) {
+    items.push(m[1]);
+  }
+  const plain = items.map((d) => d.replaceAll('**', ''));
+  return [...new Set(plain.filter((d) => !NO_DECISION.test(d)))];
+}
+
+/** Pictures and clips a PR body shows, or says it attached in a comment. */
+export function visualCount(body) {
+  const text = String(body ?? '');
+  const images = text.match(/!\[[^\]]*\]\([^)]+\)|<img\b/gi)?.length ?? 0;
+  const clips = text.match(/(?<!!)\[[^\]]*\]\([^)\s]+\.mp4(?:\?raw=true)?\)/gi)?.length ?? 0;
+  const attached = /Visual proof \((\d+) artifacts?\) attached/.exec(text);
+  return images + clips + Number(attached?.[1] ?? 0);
+}
+
+/** The tier the line wrote on its proposal, which the diff may have raised above the card's. */
+function proposalTier(body) {
+  return [...String(body ?? '').matchAll(/^- Tier: `(tier-[012])`/gm)].pop()?.[1];
+}
+
+const tierOf = (labels, body) =>
+  labels.find((l) => /^tier-[012]$/.test(l)) ?? /^tier-[012]\b/.exec(sectionOf(body, 'Tier'))?.[0];
+
+function surfaceOf(body) {
+  const word = /^[A-Za-z]+/.exec(sectionOf(body, 'Surface'))?.[0].toLowerCase();
+  return SURFACES.includes(word) ? word : undefined;
+}
+
+/** The same reading of `### Blocked by` as scripts/line/card.mts. */
+function blockersOf(body) {
+  const text = sectionOf(body, 'Blocked by');
+  if (/^nothing\b/i.test(text)) return [];
+  return [...new Set([...text.matchAll(/#(\d+)/g)].map((m) => Number(m[1])))].filter((n) => n > 0);
+}
+
+/** `gate` or `review/check` on the head commit: pass, fail, pending, none, or unknown when unreadable. */
+function checkState(rollup, context, refused) {
+  const all = rollup?.contexts?.nodes ?? [];
+  const state = all.find((c) => c?.context === context)?.state;
+  if (state === 'SUCCESS') return 'pass';
+  if (state === 'FAILURE' || state === 'ERROR') return 'fail';
+  if (state === 'PENDING' || state === 'EXPECTED') return 'pending';
+  return refused || !all.length || rollup.contexts.pageInfo?.hasNextPage ? 'unknown' : 'none';
+}
+
+const count = (n) => (Number.isInteger(n) && n >= 0 ? n : undefined);
+
 /**
  * Parses a trusted `<!-- line:status -->` v2 (or v1) comment into structured status fields.
  * Unknown or internal lines (e.g. `Feedback-Ack:`, `Feedback-At:`, `Watch:`) are ignored.
@@ -75,6 +228,10 @@ export function parseStatus(body) {
     .split('\n');
   if ((lines[0] ?? '').trim() !== '<!-- line:status -->') return undefined;
   const [phase = '', ...rest] = (lines[1] ?? '').split(' · ');
+  // As scripts/line/state.mts writes it: labeled lines, then a blank line, then a markdown body.
+  const cut = lines.findIndex((l, i) => i >= 2 && (!l.trim() || /^#{1,6}\s/.test(l.trim())));
+  const header = cut < 0 ? lines : lines.slice(0, cut);
+  const details = cut < 0 ? '' : lines.slice(cut).join('\n').trim();
   let branch;
   let prNumber;
   let prDraft;
@@ -82,9 +239,8 @@ export function parseStatus(body) {
   let updatedAt;
   let round;
   let ask = '';
-  for (const raw of lines.slice(2)) {
+  for (const raw of header.slice(2)) {
     const line = raw.trim();
-    if (!line) continue;
     if (/^(?:Branch |PR #)/.test(line)) {
       const bm = /^Branch (\S+)/.exec(line);
       if (bm) branch = bm[1];
@@ -120,6 +276,7 @@ export function parseStatus(body) {
     updatedAt,
     round,
     ask,
+    details,
   };
 }
 
@@ -170,7 +327,50 @@ function readControl(issue) {
   };
 }
 
-function indexPullRequests(rawPulls) {
+function triageOf(p, rollup, refused) {
+  return {
+    tier: proposalTier(p.body),
+    gate: checkState(rollup, 'gate', refused),
+    review: checkState(rollup, 'review/check', refused),
+    conflicting: p.mergeable === 'CONFLICTING',
+    additions: count(p.additions),
+    deletions: count(p.deletions),
+    files: count(p.changedFiles),
+    visuals: typeof p.body === 'string' ? visualCount(p.body) : undefined,
+    decisions: highLeverage(p.body),
+  };
+}
+
+/** When the line itself last wrote a status or an alert, in epoch milliseconds. */
+function lastLineWrite(issues) {
+  const marked = issues
+    .flatMap((i) => nodes(i.comments))
+    .filter((c) => isLine(c.author) && /^<!-- line:(?:status|alert)\b/.test(String(c.body ?? '')));
+  return freshestMs(...marked.map((c) => c.updatedAt || c.createdAt));
+}
+
+/** The line's own merged PRs: written by its App and carrying its proposal marker. */
+function mergedByLine(rawPulls, now) {
+  return nodes(rawPulls)
+    .filter((p) => isLine(p.author) && /^\s*<!-- line:proposal /.test(String(p.body ?? '')))
+    .map((p) => ({ pr: p, at: Date.parse(p.mergedAt ?? '') }))
+    .filter(({ pr, at }) => prUrl(pr.number) && Number.isFinite(at))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, MERGED_SHOWN)
+    .map(({ pr, at }) => ({
+      number: pr.number,
+      url: prUrl(pr.number),
+      title: String(pr.title ?? ''),
+      tier: proposalTier(pr.body),
+      by: isLine(pr.mergedBy) ? 'auto' : isDan(pr.mergedBy) ? 'by Dan' : '',
+      mergedMinutes: Math.max(0, Math.floor((now - at) / 60_000)),
+    }));
+}
+
+function indexPullRequests(rawPulls, heads, refused) {
+  const rollups = new Map(
+    nodes(heads).map((h) => [h.number, nodes(h.commits)[0]?.commit?.statusCheckRollup]),
+  );
   const pulls = nodes(rawPulls)
     .filter((p) => Number.isInteger(p.number) && p.number > 0 && trusted(p))
     .map((p) => ({
@@ -182,6 +382,7 @@ function indexPullRequests(rawPulls) {
       closingIssues: nodes(p.closingIssuesReferences)
         .map((i) => i.number)
         .filter((n) => Number.isInteger(n) && n > 0),
+      triage: triageOf(p, rollups.get(p.number), refused),
     }))
     .sort(
       (a, b) =>
@@ -214,6 +415,7 @@ function resolvePr(issueNumber, status, pulls) {
       number: fromClosing.number,
       url: prUrl(fromClosing.number),
       draft: fromClosing.draft,
+      triage: fromClosing.triage,
       updatedAt: Number.isFinite(fromClosing.updatedAt) ? fromClosing.updatedAt : null,
       live: true,
     };
@@ -225,6 +427,7 @@ function resolvePr(issueNumber, status, pulls) {
         number: live.number,
         url: prUrl(live.number),
         draft: live.draft,
+        triage: live.triage,
         updatedAt: Number.isFinite(live.updatedAt) ? live.updatedAt : null,
         live: true,
       };
@@ -243,6 +446,7 @@ function resolvePr(issueNumber, status, pulls) {
       number: fromBranch.number,
       url: prUrl(fromBranch.number),
       draft: fromBranch.draft,
+      triage: fromBranch.triage,
       updatedAt: Number.isFinite(fromBranch.updatedAt) ? fromBranch.updatedAt : null,
       live: true,
     };
@@ -277,12 +481,20 @@ function freshestMs(...candidates) {
 export function parseBoard(raw, now) {
   const repo = raw?.data?.repository;
   if (!repo) throw new Error('GitHub sent no repository');
-  const control = readControl(
-    nodes(repo.pinnedIssues)
-      .map((n) => n.issue)
-      .find((i) => /^line control/i.test(i?.title ?? '')),
+  const controlIssue = nodes(repo.pinnedIssues)
+    .map((n) => n.issue)
+    .find((i) => /^line control/i.test(i?.title ?? ''));
+  const control = readControl(controlIssue);
+  const pulls = indexPullRequests(
+    repo.pullRequests,
+    repo.heads,
+    (raw.errors ?? []).some(onChecksOnly),
   );
-  const pulls = indexPullRequests(repo.pullRequests);
+  const open = new Set([...nodes(repo.openIssues), ...nodes(repo.issues)].map((i) => i.number));
+  const closed = new Set(nodes(repo.closedIssues).map((i) => i.number));
+  let truncated = Boolean(
+    repo.issues?.pageInfo?.hasNextPage || repo.pullRequests?.pageInfo?.hasNextPage,
+  );
   const proposed = [];
   const active = [];
   const attention = [];
@@ -307,6 +519,8 @@ export function parseBoard(raw, now) {
       updatedAt: i.updatedAt,
     };
     const st = statusOf(card);
+    // The status is the line's first comment on a card, so an old one can fall outside the page.
+    if (!st && section !== 'queued' && i.comments?.pageInfo?.hasPreviousPage) truncated = true;
     const pr = resolvePr(card.number, st, pulls);
     const summary = golferLine(i.body);
     const phase = st?.phase || defaultPhase(section, labels);
@@ -343,6 +557,23 @@ export function parseBoard(raw, now) {
       createdAt: Number.isFinite(createdMs) ? createdMs : null,
       pr: pr ? { number: pr.number, url: pr.url, draft: pr.draft } : undefined,
     };
+    if (section === 'proposed' && pr?.triage) {
+      row.triage = {
+        ...pr.triage,
+        tier: pr.triage.tier ?? tierOf(labels, i.body),
+        surface: surfaceOf(i.body),
+      };
+    }
+    if (section === 'attention') row.details = detailSections(st?.details);
+    if (section === 'queued') {
+      row.priority = PRIORITY_LABELS.filter((l) => labels.includes(l));
+      row.tier = tierOf(labels, i.body);
+      row.surface = surfaceOf(i.body);
+      row.blockedBy = blockersOf(i.body).map((number) => ({
+        number,
+        state: open.has(number) ? 'open' : closed.has(number) ? 'closed' : 'unknown',
+      }));
+    }
 
     if (section === 'proposed') proposed.push(row);
     else if (section === 'active') active.push(row);
@@ -360,11 +591,20 @@ export function parseBoard(raw, now) {
     (a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity) || a.number - b.number,
   );
 
+  const lastWrite = lastLineWrite([...nodes(repo.issues), ...(controlIssue ? [controlIssue] : [])]);
+  const quietMinutes = lastWrite === null ? null : Math.floor((now - lastWrite) / 60_000);
+
   return {
     proposed,
     active,
     attention,
     queued,
+    merged: mergedByLine(repo.mergedPrs, now),
+    stale:
+      active.length && (quietMinutes === null || quietMinutes > STALE_MINUTES)
+        ? { minutes: quietMinutes }
+        : null,
+    truncated,
     alerts: control.alerts,
     control: { number: control.number, switch: control.switch },
   };

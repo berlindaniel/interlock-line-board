@@ -93,6 +93,7 @@ h2 {
   margin-bottom: 12px;
 }
 .title-group {
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -196,6 +197,60 @@ h2 {
 .flag {
   white-space: nowrap;
 }
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+h3 {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 10px 0 0;
+}
+.decisions ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+summary {
+  min-height: 44px;
+  padding: 11px 0;
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+}
+.why {
+  margin-top: 6px;
+}
+.why > p {
+  margin: 4px 0 0;
+}
+.prose {
+  white-space: pre-wrap;
+}
+.merged {
+  margin-top: 24px;
+}
+.merged ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.merged li {
+  padding: 4px 0;
+  border-top: 1px solid var(--card-border);
+}
+.merged-link {
+  display: block;
+  padding: 6px 0 2px;
+  color: var(--fg);
+  font-size: 0.94rem;
+  overflow-wrap: anywhere;
+}
 .links {
   display: flex;
   flex-wrap: wrap;
@@ -281,6 +336,7 @@ button.quiet {
 h1:focus-visible,
 button:focus-visible,
 input:focus-visible,
+summary:focus-visible,
 a:focus-visible {
   outline: 3px solid var(--accent);
   outline-offset: 2px;

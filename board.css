@@ -348,11 +348,191 @@ a:focus-visible {
 .side {
   min-width: 0;
 }
+.flying {
+  margin-bottom: 28px;
+}
+.flight {
+  position: relative;
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 20px;
+}
+.arcs {
+  height: max(232px, calc(var(--cards, 1) * 52px));
+}
+.graph {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+.graph text {
+  font-size: 12px;
+  font-weight: 600;
+  text-anchor: middle;
+  fill: var(--muted);
+  stroke: var(--bg);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  font-variant-numeric: tabular-nums;
+}
+.ring {
+  fill: none;
+  stroke: var(--card-border);
+}
+.graph .ring-label {
+  font-weight: 400;
+}
+.path {
+  stroke: var(--active-fg);
+  stroke-opacity: 0.45;
+  stroke-width: 1.5;
+}
+.path.unknown {
+  stroke: var(--muted);
+  stroke-dasharray: 2 6;
+  stroke-linecap: round;
+}
+.tail {
+  stroke: var(--active-fg);
+  stroke-opacity: 0.16;
+  stroke-width: 10;
+  stroke-linecap: round;
+}
+.edge {
+  fill: none;
+  stroke: var(--active-fg);
+  stroke-opacity: 0.45;
+  stroke-width: 1.5;
+}
+.agent,
+.hub {
+  fill: var(--active-fg);
+  stroke: var(--bg);
+  stroke-width: 2;
+}
+.agent.script {
+  fill: var(--bg);
+  stroke: var(--active-fg);
+}
+.hub.unknown {
+  fill: var(--bg);
+  stroke: var(--muted);
+}
+.hub.waiting {
+  fill: var(--healing-fg);
+}
+.graph .hub-label {
+  font-size: 13px;
+  fill: var(--fg);
+}
+.graph .hub-label.start {
+  text-anchor: start;
+}
+.lead {
+  stroke: var(--card-border);
+}
+.ahead {
+  fill: var(--bg);
+  stroke: var(--active-fg);
+  stroke-width: 1.5;
+}
+.target {
+  fill: var(--accent);
+}
+.graph .target-label {
+  font-size: 13px;
+  fill: var(--accent-fg);
+  stroke: none;
+}
+.blocks {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 28px;
+  min-width: 0;
+}
+.block-title {
+  display: block;
+  color: var(--fg);
+  font-weight: 600;
+  line-height: 1.35;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.block-title:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.block-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 12px;
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+  font-variant-numeric: tabular-nums;
+}
+.eta {
+  color: var(--active-fg);
+}
+.eta.late {
+  color: var(--healing-fg);
+}
+.block-pr {
+  color: inherit;
+  padding: 11px 0;
+  margin: -11px 0;
+  text-underline-offset: 3px;
+}
+.agents {
+  list-style: none;
+  margin: 10px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.agent-row {
+  font-size: 0.88rem;
+}
+.agent-row.sub {
+  padding-left: 16px;
+}
+.who strong {
+  font-weight: 600;
+}
+.who-facts {
+  margin-left: 8px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.doing {
+  display: block;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 /* The one breakpoint: below it the page is one column, as on a phone. */
 @media (min-width: 900px) {
   main {
     max-width: 1280px;
     padding: 24px 32px 48px;
+  }
+  .flight {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    gap: 28px;
+  }
+  .arcs {
+    height: auto;
+    min-height: 340px;
+  }
+  .blocks {
+    padding: 16px 0;
   }
   .cols {
     display: grid;

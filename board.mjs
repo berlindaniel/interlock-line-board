@@ -14,8 +14,8 @@ export const LABELS = ['proposed', 'running', 'healing', 'stuck', 'ready', 'need
 export const MAX_TOKEN_DAYS = 90;
 const DAY_MS = 86_400_000;
 /**
- * How long active cards may go without a line write before the header says so. The line edits a status
- * only when it changes (scripts/line/state.mts), so a long quiet step shows it too.
+ * How long active cards may go without a line write before the header says so. The line renews its
+ * pulse at least every 10 minutes while cards run (scripts/line/pulse.mts), so past this it has stopped.
  */
 export const STALE_MINUTES = 15;
 const MERGED_SHOWN = 10;
@@ -65,6 +65,15 @@ fragment F on Issue {
   editor { login __typename }
   labels(first: 20) { nodes { name } }
   comments(last: 50) { pageInfo { hasPreviousPage } nodes { databaseId body createdAt updatedAt author { login __typename } } }
+}`;
+
+/** What the agents are doing, and nothing else: 1 point of GitHub's 5,000 an hour, where QUERY is 4. */
+export const PULSE_QUERY = `query($owner: String!, $repo: String!) {
+  repository(owner: $owner, name: $repo) {
+    pinnedIssues(first: 10) { nodes { issue {
+      title comments(last: 50) { nodes { body author { login __typename } } }
+    } } }
+  }
 }`;
 
 /**
@@ -327,6 +336,73 @@ function readControl(issue) {
   };
 }
 
+const isControl = (i) => /^line control/i.test(i?.title ?? '');
+const short = (v, max = 120) => (typeof v === 'string' ? v.slice(0, max) : '');
+const minutes = (v) => (Number.isFinite(v) && v >= 0 ? v : undefined);
+const list = (v, max) => (Array.isArray(v) ? v.slice(0, max).filter(Boolean) : []);
+
+function readAgent(a) {
+  const { done, total } = a.plan ?? {};
+  return {
+    step: short(a.step, 20),
+    by: a.by === 'claude' || a.by === 'agy' ? a.by : undefined,
+    model: short(a.model, 40),
+    since: Date.parse(a.since),
+    doing: short(a.doing),
+    plan:
+      Number.isInteger(done) && Number.isInteger(total) && done >= 0 && done <= total && total > 0
+        ? { done, total }
+        : undefined,
+    subs: list(a.subs, 6).map((s) => ({ name: short(s.name, 40), doing: short(s.doing) })),
+  };
+}
+
+/** The line's own `<!-- line:pulse -->` comment (scripts/line/pulse.mts), or null when it has none. */
+export function readPulse(issue) {
+  const body = nodes(issue?.comments)
+    .filter((c) => isLine(c.author) && String(c.body ?? '').startsWith('<!-- line:pulse -->'))
+    .pop()?.body;
+  if (!body) return null;
+  let p;
+  try {
+    p = JSON.parse(body.replace(/\r/g, '').split('\n')[2]);
+  } catch {
+    return null;
+  }
+  const at = Date.parse(p?.at);
+  if (p?.v !== 1 || !Number.isFinite(at)) return null;
+  const every = Number.isFinite(p.everySeconds) ? p.everySeconds : 120;
+  return {
+    at,
+    everyMs: Math.min(3600, Math.max(60, every)) * 1000,
+    cards: list(p.cards, 12)
+      .filter((c) => issueUrl(c.issue))
+      .map((c) => {
+        const [p50, p80] = [minutes(c.eta?.p50), minutes(c.eta?.p80)];
+        const until = Date.parse(c.wait?.until);
+        return {
+          issue: c.issue,
+          round: Number.isInteger(c.round) && c.round > 0 ? c.round : 1,
+          agents: list(c.agents, 6).map(readAgent),
+          over: c.over === true,
+          eta:
+            p50 === undefined || p80 === undefined
+              ? undefined
+              : { p50, p80, checksAt: minutes(c.eta.checksAt) },
+          wait: Number.isFinite(until) ? { until, reason: short(c.wait.reason) } : undefined,
+        };
+      }),
+  };
+}
+
+/** The same from the answer to PULSE_QUERY. */
+export const parsePulse = (raw) =>
+  readPulse(
+    nodes(raw?.data?.repository?.pinnedIssues)
+      .map((n) => n.issue)
+      .find(isControl),
+  );
+
 function triageOf(p, rollup, refused) {
   return {
     tier: proposalTier(p.body),
@@ -345,7 +421,9 @@ function triageOf(p, rollup, refused) {
 function lastLineWrite(issues) {
   const marked = issues
     .flatMap((i) => nodes(i.comments))
-    .filter((c) => isLine(c.author) && /^<!-- line:(?:status|alert)\b/.test(String(c.body ?? '')));
+    .filter(
+      (c) => isLine(c.author) && /^<!-- line:(?:status|alert|pulse)\b/.test(String(c.body ?? '')),
+    );
   return freshestMs(...marked.map((c) => c.updatedAt || c.createdAt));
 }
 
@@ -483,7 +561,7 @@ export function parseBoard(raw, now) {
   if (!repo) throw new Error('GitHub sent no repository');
   const controlIssue = nodes(repo.pinnedIssues)
     .map((n) => n.issue)
-    .find((i) => /^line control/i.test(i?.title ?? ''));
+    .find(isControl);
   const control = readControl(controlIssue);
   const pulls = indexPullRequests(
     repo.pullRequests,
@@ -606,16 +684,17 @@ export function parseBoard(raw, now) {
         : null,
     truncated,
     alerts: control.alerts,
+    pulse: readPulse(controlIssue),
     control: { number: control.number, switch: control.switch },
   };
 }
 
-/** Single read-only GraphQL request. The board makes no writes to GitHub. */
-export function queryRequest() {
+/** One read-only GraphQL request. The board makes no writes to GitHub. */
+export function queryRequest(query = QUERY) {
   return {
     method: 'POST',
     url: `${API}/graphql`,
-    body: JSON.stringify({ query: QUERY, variables: { owner: BOARD.owner, repo: BOARD.repo } }),
+    body: JSON.stringify({ query, variables: { owner: BOARD.owner, repo: BOARD.repo } }),
   };
 }
 
